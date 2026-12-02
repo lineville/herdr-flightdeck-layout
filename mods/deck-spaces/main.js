@@ -194,6 +194,38 @@ export function staleMerged(open, touched, now = Date.now()) {
   });
 }
 
+// The app's layout document (herdr-core's "herdr-app" doc): every tab's pane tree,
+// with each mod pane's props, which panes() doesn't give.
+const HC_HELLO = '{"jsonrpc":"2.0","id":1,"method":"hello","params":{"generation":1}}';
+const HC_DOC = '{"jsonrpc":"2.0","id":2,"method":"doc.get","params":{"name":"herdr-app"}}';
+async function layoutDoc() {
+  const r = await exec("/bin/sh", ["-c", `printf '%s\\n%s\\n' '${HC_HELLO}' '${HC_DOC}' | hc connect`]);
+  const res = r.stdout.trim().split("\n").map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((x) => x?.id === 2);
+  if (!res?.result?.value) throw new Error(res?.error?.message ?? ((r.stderr || "no layout document").trim()));
+  return res.result.value;
+}
+
+// The chat pane whose hidden host is the terminal `address`, or null for a plain
+// terminal session. Matched by the host's herdr-chat.chat label; a tab with one chat
+// pane and no label is that chat's.
+function chatPaneOf(doc, address) {
+  for (const s of doc?.spaces ?? []) for (const tab of s.tabs ?? []) {
+    const nodes = [];
+    const walk = (n) => { if (!n) return; if (n.content) nodes.push(n); for (const c of n.children ?? []) walk(c); };
+    walk(tab.root);
+    const host = nodes.find((n) => n.content.terminal === address);
+    if (!host) continue;
+    if (!host.hidden) return null;
+    const chats = nodes.filter((n) => n.content.mod === "chat" && n.content.props?.chat && !n.content.props.subagent);
+    const label = terminals().find((x) => x.address === address)?.labels?.["herdr-chat.chat"];
+    const chat = chats.find((n) => n.content.props.chat === label) ?? (chats.length === 1 ? chats[0] : null);
+    // A hidden terminal is some chat's host: never treat it as a plain terminal.
+    if (!chat) throw new Error(`can't tell which chat ${address} belongs to`);
+    return chat;
+  }
+  return null;
+}
+
 const inside = (p, dir) => p === dir || p.startsWith(dir + "/");
 const base = (p) => (p ?? "").replace(/\/+$/, "").split("/").pop();
 const top = (list) => list.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
@@ -209,6 +241,16 @@ function find(node, id) {
 
 // What an agent is called: Pi's session name ("π - <name> - <folder>"), else the
 // agent's own title, else its program.
+// Claude Code's built-in subagents, which mods/flightdeck/claude-subagents.py (a Claude Code
+// hook) lists in the terminal's `claude.subagents` label. Each is a row that points at its host.
+function inProcess(term) {
+  const raw = term?.labels?.["claude.subagents"];
+  if (!raw) return [];
+  try {
+    return JSON.parse(raw).map((s) => ({ address: `${term.address}#${s.id}`, name: s.title, status: "working", host: term.address }));
+  } catch { return []; }
+}
+
 function subStatus(k, listed) {
   return k.status === "error" ? "blocked" : k.status === "done" ? "idle" : listed.get(k.address) ?? k.status;
 }
@@ -311,6 +353,9 @@ export default class Spaces extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "caffeinate" || c?.name === "caffeinate") this.toggleCaffeine(cx);
+        // `split:<from>:<to>` (two terminal addresses): what dropping one session on the other does.
+        const split = typeof c === "string" && c.match(/^split:([^:]+):([^:]+)$/);
+        if (split) this.splitInto({ id: split[1] }, { address: split[2] }, cx);
       }
     });
   }
@@ -684,9 +729,14 @@ export default class Spaces extends View {
     if (JSON.stringify(tree) !== JSON.stringify(shared("deck.tree"))) setShared("deck.tree", tree);
   }
 
-  // Live sub-agents of `addr`, depth first.
+  // Live sub-agents of `addr`, depth first: the terminals it started, then the subagents
+  // Claude Code runs inside its own process (no terminal; see inProcess).
   kids(addr, depth = 1) {
-    return this.terms.filter((k) => k.parent === addr && k.state === "live").flatMap((k) => [{ k, depth }, ...this.kids(k.address, depth + 1)]);
+    const own = this.terms.find((k) => k.address === addr);
+    return [
+      ...this.terms.filter((k) => k.parent === addr && k.state === "live").flatMap((k) => [{ k, depth }, ...this.kids(k.address, depth + 1)]),
+      ...inProcess(own).map((k) => ({ k, depth })),
+    ];
   }
 
   // A shimmering name for row `key`: its retained view once the ticker has made one, plain
@@ -791,21 +841,24 @@ export default class Spaces extends View {
 
   // Drag to reorder: press a row and release it on another row of the same kind and
   // group. While dragged, the source dims and an accent line shows where it lands:
-  // under the target when moving down, above it when moving up.
-  draggable(el, item, t, drop) {
+  // under the target when moving down, above it when moving up. With `onto`, the
+  // drop lands on the row itself (an accent outline) instead of beside it. `accept`
+  // turns away a dragged item that can't land on this row.
+  draggable(el, item, t, drop, { onto = false, accept = null } = {}) {
     const key = `${item.kind}:${item.id}`;
     const d = this.drag;
     const mine = d && d.kind === item.kind && d.id === item.id;
     const over = d && !mine && this.over === key;
     return el.relative()
       .when(Boolean(mine) && this.over !== key, (el) => el.opacity(0.5))
-      .when(Boolean(over), (el) => el.child(div().absolute().left(0).right(0).h(2).rounded(1).bg(t.accent)
+      .when(Boolean(over) && onto, (el) => el.child(div().absolute().top(0).bottom(0).left(0).right(0).rounded(7).border(1).border_color(t.accent).bg(t.accent + "1f")))
+      .when(Boolean(over) && !onto, (el) => el.child(div().absolute().left(0).right(0).h(2).rounded(1).bg(t.accent)
         .when(d.index < item.index, (line) => line.bottom(0)).when(d.index > item.index, (line) => line.top(0))))
       .on_mouse_down("left", () => { this.drag = item; this.over = key; })
       .on_mouse_move((_e, cx) => {
         const d = this.drag;
         if (!d) return;
-        const next = d.kind === item.kind && d.group === item.group ? key : null;
+        const next = d.kind === item.kind && d.group === item.group && (!accept || d.id === item.id || accept(d)) ? key : null;
         if (this.over !== next) { this.over = next; cx.notify(); }
       })
       .on_mouse_up("left", (_e, cx) => {
@@ -813,9 +866,42 @@ export default class Spaces extends View {
         const landed = d && this.over === key && d.id !== item.id;
         this.drag = null;
         this.over = null;
-        if (landed) drop(d);
+        if (landed) drop(d, cx);
         cx.notify();
       });
+  }
+
+  // Drag a session onto another session of the same worktree: it moves into that
+  // session's tab, split to its right. A chat (herdr-chat) is a mod pane plus its host's
+  // hidden pane. A copy of the chat pane split in beside the target takes the chat over
+  // (the chat mod restarts its host in that tab on the same session), and closing the
+  // old chat pane makes the old host close its pane and tab. A terminal session is parked
+  // and kept beside the target.
+  splitInto(from, to, cx) {
+    const src = agents().find((a) => a.address === from.id);
+    const dst = agents().find((a) => a.address === to.address);
+    if (!src || !dst || src.tab === dst.tab) return;
+    const warn = (title, body) => notify({ title, body, level: "warning" });
+    if (spaces().find((s) => s.id === src.space)?.machine) return warn("Can't split here", "Sessions on another machine can't be moved between tabs.");
+    if (src.status === "working") return warn("Session is working", "Moving it would restart its agent mid-turn. Drag it again once it finishes.");
+    cx.spawn(async () => {
+      try {
+        const doc = await layoutDoc();
+        const srcChat = chatPaneOf(doc, src.address);
+        const target = chatPaneOf(doc, dst.address)?.id ?? dst.pane;
+        if (srcChat) {
+          run("pane.split", { direction: "right", pane: target, mod: "chat", props: srcChat.content.props });
+          run("pane.close", { pane: srcChat.id });
+          run("tab.select", { id: dst.tab });
+        } else {
+          run("terminal.park", { terminal: src.address });
+          run("pane.focus", { pane: target });
+          run("terminal.keep", { terminal: src.address, place: "right" });
+        }
+      } catch (e) {
+        warn("Couldn't split the session", String(e?.message ?? e));
+      }
+    });
   }
 
   // Moves a worktree in its space's kept list, before `to` when moving up, after it
@@ -976,7 +1062,9 @@ export default class Spaces extends View {
       const p = a.program;
       const pic = p?.icon ? (p.tint ? svg(p.icon).size(13).flex_none().text_color(t.muted) : image(p.icon).w(13).h(13).flex_none()) : div().w(13);
       const quiet = a.status === "idle" && !a.focused;
-      const head = h_flex().id(`ag-${a.address}`).h(24).flex_none().pl(40 + indent).pr(8).gap(7).items_center().rounded(7).text_size(12.5).cursor_pointer()
+      const item = { kind: "a", id: a.address, group: `${a.space}:${g.path}`, index: 0 };
+      const head = this.draggable(h_flex(), item, t, (d, cx) => this.splitInto(d, a, cx), { onto: true, accept: (d) => agents().find((x) => x.address === d.id)?.tab !== a.tab })
+        .id(`ag-${a.address}`).h(24).flex_none().pl(40 + indent).pr(8).gap(7).items_center().rounded(7).text_size(12.5).cursor_pointer()
         .when(this.lit === `a:${a.address}`, (el) => el.bg(t.selected)).when(this.lit !== `a:${a.address}`, (el) => el.hover((st) => st.bg(t.hover)))
         .on_click(() => { this.picked = null; run("pane.focus", { pane: a.pane }); })
         .child(div().absolute().left(25 + indent).top(0).bottom(0).w(1).bg(color + "66"))
@@ -989,7 +1077,8 @@ export default class Spaces extends View {
         .when(this.lit === `k:${k.address}`, (el) => el.bg(t.selected)).when(this.lit !== `k:${k.address}`, (el) => el.hover((st) => st.bg(t.hover)))
         .on_click((_e, cx) => {
           this.picked = { addr: k.address, base: this.base };
-          if (this.listed.has(k.address)) run("pane.focus", { terminal: k.address });
+          if (k.host) run("agent.focus", { terminal: k.host });
+          else if (this.listed.has(k.address)) run("pane.focus", { terminal: k.address });
           else if (k.labels?.["herdr-chat.chat"]) openOverlay({ mod: "chat", kind: "dialog", width: 0.8, height: 0.8,
             props: { chat: k.labels["herdr-chat.chat"], peek: k.address, ...(k.labels["herdr-chat.provider"] ? { provider: k.labels["herdr-chat.provider"] } : {}) } });
           else run("terminal.peek", { terminal: k.address });

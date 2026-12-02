@@ -223,7 +223,7 @@ export default class FlightDeck extends View {
         this.chats.want(new Set(this.chatOf.values()), cx);
         let changed = this.takeChats();
         for (const a of shownAgents) {
-          if (this.chatOf.has(a.address)) continue;
+          if (this.chatOf.has(a.address) || a.host) continue;
           const last = this.readState.get(a.address);
           const due = !last || last.status !== a.status || (a.status === "working" && Date.now() - last.at >= WORKING_READ_MS);
           if (!due) continue;
@@ -346,6 +346,21 @@ export default class FlightDeck extends View {
       }
     };
     for (const a of [...crew]) addKids(a.address, a);
+    // Claude Code's built-in subagents have no terminal: claude-subagents.py (a Claude Code
+    // hook) lists them in their host's `claude.subagents` label. Each flies as its moon.
+    const byAddress = new Map(terms.map((t) => [t.address, t]));
+    for (const host of [...crew]) {
+      const raw = byAddress.get(host.address)?.labels?.["claude.subagents"];
+      if (!raw) continue;
+      let subs = [];
+      try { subs = JSON.parse(raw); } catch {}
+      for (const s of subs) {
+        const a = { address: `${host.address}#${s.id}`, host: host.address, space: host.space, tab: host.tab,
+          status: "working", title: s.title, app: host.app, program: host.program };
+        parents.set(a.address, host.address);
+        crew.push(a);
+      }
+    }
     return { crew, parents, terms };
   }
 
@@ -959,7 +974,7 @@ export default class FlightDeck extends View {
     const quiet = c.phase === "parked" && !lit;
     const small = this.cells.length > 1;
     const max = small ? 18 : 24;
-    const focus = (_e, cx) => { if (this.dragged || this.demo) return; run("agent.focus", { terminal: a.address }); cx.notify(); };
+    const focus = (_e, cx) => { if (this.dragged || this.demo) return; run("agent.focus", { terminal: a.host ?? a.address }); cx.notify(); };
     const tag = v_flex().id(`craft-tag-${a.address}`).absolute().top(box / 2 - (c.parent ? 15 : 22)).gap(1).when(quiet, (el) => el.opacity(0)).px(5).py(2).rounded(2).bg("#000000cc")
       .when(!flip, (el) => el.left(box + 10)).when(flip, (el) => el.right(box + 10).items_end())
       .child(mono(c.parent || small ? 9.5 : 10.5, lit ? C.fg : c.parent ? C.fg2 : C.fg, 600).child(name.length > max ? `${name.slice(0, max - 1)}…` : name))
@@ -1071,7 +1086,7 @@ export default class FlightDeck extends View {
         .when(lit || a.focused, (el) => el.bg(C.surface3))
         .hover((st) => st.bg(C.surface3))
         .on_hover((hovered, cx) => this.setHover(a.address, "row", hovered, cx))
-        .on_click((_e, cx) => { if (this.demo) return; run("agent.focus", { terminal: a.address }); cx.notify(); })
+        .on_click((_e, cx) => { if (this.demo) return; run("agent.focus", { terminal: a.host ?? a.address }); cx.notify(); })
         .child(mono(10.5, C.fg3, 500).w(r.sub ? 40 : 24).flex_none().child(r.sub ? `  └ ${String(r.n).padStart(2, "0")}` : String(r.n).padStart(2, "0")))
         .child(div().w(104).flex_none().child(badge(a.status)))
         .child(sans(13, C.fg, 500).flex_1().min_w(0).truncate().child(this.label(a, tabs)))
