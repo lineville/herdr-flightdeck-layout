@@ -66,11 +66,11 @@ export default class UsageMeter extends View {
       .child(div().h(4).rounded(2).bg(this.color(w.percent, t)).flex_basis(`${pct}%`))
       .when(pace != null, (el) => el.child(
         div().absolute().top(-2).h(8).w(1).bg(t.foreground).opacity(0.55).left(`${Math.round(pace * 1000) / 10}%`)));
-    return h_flex().id(id).h(22).px(5).gap(5).items_center().rounded(4).cursor_pointer()
+    return h_flex().id(id).h(22).px(6).gap(6).items_center().rounded(4).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .tooltip(tip)
       .on_click((_e, cx) => this.refresh(cx))
-      .child(div().text_size(10).text_color(t.dim).child(w.label === "week" ? "wk" : w.label))
+      .child(div().text_color(t.dim).child(w.label === "week" ? "wk" : w.label))
       .child(bar)
       .child(div().min_w(24).text_right().text_color(w.percent >= 75 ? this.color(w.percent, t) : hot ? t.foreground : t.muted)
         .child(`${Math.round(w.percent)}%`));
@@ -84,11 +84,11 @@ export default class UsageMeter extends View {
       : windows.length
         ? [...windows, ...(info?.extras ?? [])].map((w) => `${label(w.label)} ${Math.round(w.percent)}%`).join(" · ")
         : "Loading";
-    const head = div().id(`${id}-name`).px(4).text_color(t.dim).tooltip(tip)
+    const head = div().id(`${id}-name`).px(6).text_color(t.dim).tooltip(tip)
       .cursor_pointer().on_click((_e, cx) => this.refresh(cx)).child(name);
     const row = h_flex().items_center().child(head);
     if (info?.error || !windows.length) {
-      return row.child(div().px(4).text_color(t.dim).tooltip(tip).child(info?.error ? "–" : "…"));
+      return row.child(div().px(6).text_color(t.dim).tooltip(tip).child(info?.error ? "–" : "…"));
     }
     return row.children(windows.map((w, i) => this.chip(`${id}-${i}`, w, tip, t)));
   }
@@ -96,7 +96,7 @@ export default class UsageMeter extends View {
   render() {
     const t = theme();
     const d = this.data;
-    return h_flex().size_full().px(6).gap(2).items_center().justify_end()
+    return h_flex().size_full().px(8).gap(2).items_center().justify_end()
       .bg(t.chrome).border_t(1).border_l(1).border_color(t.border)
       .text_size(11.8)
       .child(this.meter("um-claude", "Claude", d?.claude, t))

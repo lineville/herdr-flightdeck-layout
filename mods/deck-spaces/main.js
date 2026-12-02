@@ -935,8 +935,8 @@ export default class Spaces extends View {
       .child(this.chevron(key, t))
       .child(svg("mods/deck-spaces/pr/merged.svg").size(12).flex_none().text_color(PR.merged.color))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child("Completed"))
-      .child(div().text_size(11).text_color(t.dim).child(String(done.length)))
-      .when(!open && worst && worst !== "idle", (el) => el.child(this.status(t, worst)));
+      .when(!open && worst && worst !== "idle", (el) => el.child(this.status(t, worst)))
+      .child(div().min_w(18).flex_none().flex().justify_center().text_size(11).text_color(t.dim).child(String(done.length)));
   }
 
   worktreeRow(s, g, color, t, indent = 0) {

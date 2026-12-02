@@ -207,22 +207,22 @@ export default class KindStatus extends View {
       : d?.baseline ? `upstream ${short(d.baseline)}` : "…";
     const icon = st.level === "deploying"
       ? svg(SPINNER).size(11).flex_none().text_color(t.working).spin(900)
-      : div().size(7).flex_none().rounded(4).bg(this.color(st.level, t));
+      : div().size(6).mx(2.5).flex_none().rounded(3).bg(this.color(st.level, t));
     const a = d?.agents;
     const low = a && ((a.free != null && a.free < (d.min_free ?? 2)) || (a.want != null && a.ready < a.want));
     const more = !dep && st.level !== "down" && groups.length > 1 ? `+${groups.length - 1}` : null;
     const aws = this.awsState();
-    return h_flex().id("kind-bar").w(296).h(22).px(6).gap(6).items_center().rounded(4).overflow_hidden().cursor_pointer()
+    return h_flex().id("kind-bar").w(293).h(22).px(6).gap(6).items_center().rounded(4).overflow_hidden().cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.refresh(cx))
       .child(icon)
-      .child(div().text_size(10).text_color(t.dim).flex_none().child("kind"))
+      .child(div().text_color(t.dim).flex_none().child("kind"))
       .child(div().flex_1().min_w(0).truncate().text_color(st.level === "down" ? t.dim : t.muted).child(name))
-      .when(Boolean(more), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(more)))
+      .when(Boolean(more), (el) => el.child(div().flex_none().text_color(t.dim).child(more)))
       .when(Boolean(a && a.want != null && st.level !== "down"), (el) => el.child(
         div().flex_none().text_color(low ? t.blocked : t.dim)
           .child(a.free != null ? `${a.free}/${a.ready} free` : `${a.ready}/${a.want}`)))
-      .when(Boolean(d?.aws), (el) => el.child(div().flex_none().text_size(10.5)
+      .when(Boolean(d?.aws), (el) => el.child(div().flex_none()
         .text_color(aws.level === "bad" ? t.ansi1 : aws.level === "stale" ? t.blocked : t.dim).child("aws")));
   }
 
@@ -483,7 +483,7 @@ export default class KindStatus extends View {
   render() {
     const t = theme();
     const st = this.state();
-    return h_flex().size_full().px(6).items_center().bg(t.chrome).border_t(1).border_l(1).border_color(t.border).text_size(11.8)
+    return h_flex().size_full().px(8).items_center().bg(t.chrome).border_t(1).border_l(1).border_color(t.border).text_size(11.8)
       .child(HoverCard.new("kind-card").anchor("bottom_left").open_delay(350).close_delay(250)
         .trigger(this.bar(st, t))
         .content(this.card(st, t)));
