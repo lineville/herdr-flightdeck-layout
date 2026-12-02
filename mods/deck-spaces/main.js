@@ -884,7 +884,7 @@ export default class Spaces extends View {
     const warn = (title, body) => notify({ title, body, level: "warning" });
     if (spaces().find((s) => s.id === src.space)?.machine) return warn("Can't split here", "Sessions on another machine can't be moved between tabs.");
     if (src.status === "working") return warn("Session is working", "Moving it would restart its agent mid-turn. Drag it again once it finishes.");
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       try {
         const doc = await layoutDoc();
         const srcChat = chatPaneOf(doc, src.address);
@@ -895,6 +895,9 @@ export default class Spaces extends View {
           run("tab.select", { id: dst.tab });
         } else {
           run("terminal.park", { terminal: src.address });
+          // The park is pending: keep only once the terminal has lost its pane, or it is a no-op.
+          for (let i = 0; i < 100 && panes().some((p) => p.terminal === src.address); i++) await cx.sleep(20);
+          if (panes().some((p) => p.terminal === src.address)) throw new Error(`${src.address} didn't leave its tab`);
           run("pane.focus", { pane: target });
           run("terminal.keep", { terminal: src.address, place: "right" });
         }
