@@ -9,7 +9,7 @@
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, focused, hc, props, run, settings, shared, spaces, terminals, panes } from "herdr";
+import { agents, focused, hc, props, run, settings, shared, spaces, terminals, terminalRows, panes } from "herdr";
 import { createDemo } from "./demo.js";
 import {
   DEFAULT_VIEW, LAND_MS, LAUNCH_MS, PITCH_MAX, PITCH_MIN, R_RATE, TAU, ZOOM_MAX, ZOOM_MIN, add, ascent, camera, clamp01,
@@ -18,11 +18,11 @@ import {
 import { modelLook, parseStatusLine } from "./telemetry.js";
 import { ChatTelemetry, chatOf } from "./chats.js";
 
-// Model and context come from each agent's status line, read with `hc read`. A read freezes
-// a Claude Code or Codex terminal's output for about a second (a plain shell doesn't), so
-// typing into it stalls. Read an agent only when its status changes, when a turn may have
-// moved its context, and every WORKING_READ_MS while it works. An idle agent you're typing
-// into is never read.
+// Model and context come from each agent's status line. A terminal shown in a pane is read
+// from its view with `terminalRows`, every READ_MS. One without a view is read with
+// `hc read`, which freezes a Claude Code or Codex terminal's output for about a second (a
+// plain shell doesn't), so typing into it stalls: read it only when its status changes,
+// when a turn may have moved its context, and every WORKING_READ_MS while it works.
 const READ_MS = 5000; // how often the reader checks which agents are due
 const WORKING_READ_MS = 30000;
 
@@ -109,6 +109,16 @@ const STATUS = {
   done: { badge: "Landed", text: C.success, bg: C.successBg, mark: C.success },
   idle: { badge: "Docked", text: C.neutral, bg: C.neutralBg, mark: C.neutral },
 };
+
+// The last 16 rows of a terminal's attached view as text, or null when it has no view.
+function screenTail(address) {
+  try {
+    const total = terminalRows(address, 0, 1)?.total;
+    if (total == null) return null;
+    const got = terminalRows(address, Math.max(0, total - 16), 16);
+    return got ? got.rows.map((r) => r.cells.map((c) => c.text || " ").join("")).join("\n") : null;
+  } catch { return null; }
+}
 
 const clock = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -224,13 +234,15 @@ export default class FlightDeck extends View {
         let changed = this.takeChats();
         for (const a of shownAgents) {
           if (this.chatOf.has(a.address) || a.host) continue;
+          // A terminal shown in a pane is read from its view, which costs nothing and never
+          // stalls it. Only one without a view falls back to `hc read`, on the slower schedule.
+          const seen = screenTail(a.address);
           const last = this.readState.get(a.address);
           const due = !last || last.status !== a.status || (a.status === "working" && Date.now() - last.at >= WORKING_READ_MS);
-          if (!due) continue;
-          this.readState.set(a.address, { at: Date.now(), status: a.status });
+          if (seen == null && !due) continue;
+          if (seen == null) this.readState.set(a.address, { at: Date.now(), status: a.status });
           try {
-            const res = await hc(["read", a.address, "--lines", "16"]);
-            const got = parseStatusLine(res?.stdout);
+            const got = parseStatusLine(seen ?? (await hc(["read", a.address, "--lines", "16"]))?.stdout);
             if (!got) continue;
             const old = this.telemetry.get(a.address);
             const next = { ctx: got.ctx, model: got.model ?? old?.model ?? null };
@@ -338,7 +350,7 @@ export default class FlightDeck extends View {
         seen.add(t.address);
         const status = t.status === "error" ? "blocked" : t.status;
         if (!Object.hasOwn(STATUS, status)) { addKids(t.address, anchor); continue; }
-        const a = { address: t.address, space: anchor.space, tab: anchor.tab, status,
+        const a = { address: t.address, space: anchor.space, tab: anchor.tab, status, since: t.status_ms ?? null,
           title: t.name || t.template, app: t.report?.app, program: t.program };
         parents.set(a.address, anchor.address);
         crew.push(a);
@@ -356,7 +368,7 @@ export default class FlightDeck extends View {
       try { subs = JSON.parse(raw); } catch {}
       for (const s of subs) {
         const a = { address: `${host.address}#${s.id}`, host: host.address, space: host.space, tab: host.tab,
-          status: "working", title: s.title, app: host.app, program: host.program };
+          status: "working", since: s.at ? s.at * 1000 : null, title: s.title, app: host.app, program: host.program };
         parents.set(a.address, host.address);
         crew.push(a);
       }
@@ -893,7 +905,7 @@ export default class FlightDeck extends View {
   readout(vp, shown, list) {
     const tabs = shown.flatMap((s) => s.tabs ?? []);
     const longest = list.reduce((m, a) => {
-      const since = tabs.find((t) => t.id === a.tab)?.working_since;
+      const since = a.since ?? tabs.find((t) => t.id === a.tab)?.working_since;
       return a.status === "working" && since ? Math.max(m, (this.now ?? this.clock()) - since) : m;
     }, 0);
     const corner = (lines, left) => v_flex().absolute().top(EDGE).gap(2)
@@ -924,7 +936,7 @@ export default class FlightDeck extends View {
     if (c.phase === "launch") return ["LAUNCH", own];
     if (c.phase === "land") return ["DESCENT", C.fg2];
     if (a.status === "working") {
-      const since = tabs.get(a.tab)?.working_since;
+      const since = a.since ?? tabs.get(a.tab)?.working_since;
       return [since ? `ORBIT T+${clock((this.now ?? this.clock()) - since)}` : "ORBIT", own];
     }
     if (a.status === "blocked") return ["HOLD · NEEDS YOU", C.warning];
@@ -1081,7 +1093,7 @@ export default class FlightDeck extends View {
     const row = (r) => {
       const a = r.a;
       const lit = this.hover === a.address;
-      const since = tabs.get(a.tab)?.working_since;
+      const since = a.since ?? tabs.get(a.tab)?.working_since;
       return h_flex().id(`row-${a.address}`).h(ROW_H).flex_none().px(16).gap(12).items_center().cursor_pointer()
         .when(lit || a.focused, (el) => el.bg(C.surface3))
         .hover((st) => st.bg(C.surface3))

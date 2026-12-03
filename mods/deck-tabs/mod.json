@@ -4,5 +4,13 @@
   "cloned_from": {
     "name": "tabs",
     "version": "0.1.14"
-  }
+  },
+  "palette": [
+    {
+      "title": "Search files by name",
+      "command": "deck-tabs.files-search",
+      "group": "Flight Deck",
+      "words": "files find open"
+    }
+  ]
 }

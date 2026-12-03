@@ -9,7 +9,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { randomBytes } from "crypto";
-import { spaces, panes, agents, terminals, focused, setAgentOrder, run, openOverlay, exec, theme, shared, setShared, layout, window, pickFolder, appHome, notify, nextCommand } from "herdr";
+import { spaces, panes, agents, terminals, focused, setAgentOrder, run, openOverlay, exec, theme, shared, setShared, layout, layoutOptions, keys, window, pickFolder, appHome, notify, nextCommand } from "herdr";
 
 // Worktree colors. Kept clear of status colors (green, orange, amber) and the deck's cyan.
 export const HUES = ["#8cabff", "#58d6b5", "#f257a5", "#b061ff", "#d9c27a", "#c0c4ff", "#e08cff", "#7fa7c9"];
@@ -251,6 +251,14 @@ function inProcess(term) {
   } catch { return []; }
 }
 
+// A key binding as the person reads it: "cmd-shift-p" is "⌘⇧P" on macOS, "Ctrl+Shift+P" elsewhere.
+function shortcut(binding, mac) {
+  if (!binding) return "";
+  const mod = { cmd: mac ? "⌘" : "Ctrl+", ctrl: mac ? "⌃" : "Ctrl+", shift: mac ? "⇧" : "Shift+", alt: mac ? "⌥" : "Alt+", option: mac ? "⌥" : "Alt+" };
+  const parts = binding.endsWith("--") ? [...binding.slice(0, -2).split("-"), "-"] : binding.split("-");
+  return parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("");
+}
+
 function subStatus(k, listed) {
   return k.status === "error" ? "blocked" : k.status === "done" ? "idle" : listed.get(k.address) ?? k.status;
 }
@@ -335,6 +343,8 @@ export default class Spaces extends View {
     this.avatarBusy = false;
     this.folded = new Set(JSON.parse(localStorage.getItem("tree.folded") ?? "[]"));
     this.expanded = new Set(JSON.parse(localStorage.getItem("tree.expanded") ?? "[]")); // Completed folders are folded unless here
+    // Agent address -> sub-agents folded (true) or shown (false), as the person last chose.
+    try { this.helpers = JSON.parse(localStorage.getItem("helpers.folded") ?? "{}") ?? {}; } catch { this.helpers = {}; }
     this.touched = JSON.parse(localStorage.getItem("tree.touched") ?? "{}"); // worktree path -> last time it had a terminal open
     this.sweptAt = 0;
     this.sweeping = false;
@@ -573,7 +583,9 @@ export default class Spaces extends View {
   // more than one space shows sits on the space's color, so those spaces stay apart.
   mark(s, fill, size, text) {
     const pic = this.avatars[s.id]?.path;
-    if (pic) {
+    const marks = layoutOptions().space_marks;
+    if (marks === "color") return h_flex().size(size).flex_none().items_center().justify_center().child(div().size(Math.round(size / 2)).rounded_full().bg(fill));
+    if (pic && marks !== "letter") {
       const shared = (this.avatarUse?.get(pic) ?? 0) > 1;
       return h_flex().size(size).flex_none().rounded(5).items_center().justify_center().when(shared, (el) => el.bg(fill))
         .child(image(pic).size(size - 2 * AVATAR_INSET).flex_none());
@@ -737,6 +749,17 @@ export default class Spaces extends View {
       ...this.terms.filter((k) => k.parent === addr && k.state === "live").flatMap((k) => [{ k, depth }, ...this.kids(k.address, depth + 1)]),
       ...inProcess(own).map((k) => ({ k, depth })),
     ];
+  }
+
+  // Whether `addr`'s sub-agent rows are folded: the person's own choice for that agent, else
+  // the layout's Sub-agents option (Settings > Look).
+  helpersFolded(addr) {
+    return this.helpers[addr] ?? layoutOptions().helpers === "folded";
+  }
+
+  // The sub-agent rows shown under `addr`: none while folded.
+  subs(addr) {
+    return this.helpersFolded(addr) ? [] : this.kids(addr);
   }
 
   // A shimmering name for row `key`: its retained view once the ticker has made one, plain
@@ -969,7 +992,7 @@ export default class Spaces extends View {
       for (const g of groups) {
         if (g.done && !this.isOpen(`c:${s.id}`)) continue;
         if (this.folded.has(`w:${s.id}:${g.path}`)) continue;
-        for (const a of g.agents) for (const { k } of this.kids(a.address)) out.add(k.address);
+        for (const a of g.agents) for (const { k } of this.subs(a.address)) out.add(k.address);
       }
     }
     return out;
@@ -1065,6 +1088,9 @@ export default class Spaces extends View {
       const p = a.program;
       const pic = p?.icon ? (p.tint ? svg(p.icon).size(13).flex_none().text_color(t.muted) : image(p.icon).w(13).h(13).flex_none()) : div().w(13);
       const quiet = a.status === "idle" && !a.focused;
+      const kids = this.kids(a.address);
+      const folded = kids.length > 0 && this.helpersFolded(a.address);
+      const worstKid = top(kids.map(({ k }) => subStatus(k, this.listed)));
       const item = { kind: "a", id: a.address, group: `${a.space}:${g.path}`, index: 0 };
       const head = this.draggable(h_flex(), item, t, (d, cx) => this.splitInto(d, a, cx), { onto: true, accept: (d) => agents().find((x) => x.address === d.id)?.tab !== a.tab })
         .id(`ag-${a.address}`).h(24).flex_none().pl(40 + indent).pr(8).gap(7).items_center().rounded(7).text_size(12.5).cursor_pointer()
@@ -1075,8 +1101,18 @@ export default class Spaces extends View {
         .child(a.status === "working"
           ? this.shimmer(`a:${a.address}`, agentLabel(a, cwdOf.get(a.pane)), t.dim, t.foreground)
           : div().flex_1().min_w(0).truncate().text_color(quiet ? t.muted : t.foreground).child(agentLabel(a, cwdOf.get(a.pane))))
+        .when(kids.length > 0, (el) => el.child(div().id(`helpers-${a.address}`).h(16).min_w(16).px(4).flex_none().flex().items_center().justify_center().rounded(4)
+          .text_size(11).text_color(folded && worstKid === "blocked" ? t.blocked : folded && worstKid === "working" ? t.working : t.dim)
+          .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(folded ? "Show sub-agents" : "Hide sub-agents")
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.helpers[a.address] = !folded;
+            localStorage.setItem("helpers.folded", JSON.stringify(this.helpers));
+            cx.notify();
+          })
+          .child(String(kids.length))))
         .child(this.status(t, a.status));
-      const subs = this.kids(a.address).map(({ k, depth }) => h_flex().id(`sub-${k.address}`).h(22).flex_none().pl(40 + indent + 12 * depth).pr(8).gap(7).items_center().rounded(7).text_size(12).cursor_pointer()
+      const subs = (folded ? [] : kids).map(({ k, depth }) => h_flex().id(`sub-${k.address}`).h(22).flex_none().pl(40 + indent + 12 * depth).pr(8).gap(7).items_center().rounded(7).text_size(12).cursor_pointer()
         .when(this.lit === `k:${k.address}`, (el) => el.bg(t.selected)).when(this.lit !== `k:${k.address}`, (el) => el.hover((st) => st.bg(t.hover)))
         .on_click((_e, cx) => {
           this.picked = { addr: k.address, base: this.base };
@@ -1175,8 +1211,19 @@ export default class Spaces extends View {
       });
 
     const endDrag = (_e, cx) => { if (!this.drag) return; this.drag = null; this.over = null; cx.notify(); };
+    const mac = window()?.platform === "macos";
+    const paletteKey = shortcut(keys().find((k) => k.section === "global" && k.action === "app.palette")?.keys, mac);
     return v_flex().id("deck-spaces").size_full().min_h(0).bg(t.chrome).text_size(13)
       .on_mouse_up("left", endDrag).on_mouse_down_out(endDrag)
+      // On macOS the window buttons take the sidebar's top row, so the search field sits here
+      // (elsewhere sheet-side's top row holds it).
+      .when(!narrow && mac && !window()?.fullscreen, (el) => el.child(h_flex().flex_none().px(8).pb(2)
+        .child(h_flex().id("deck-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
+          .bg(t.hover).text_color(t.dim).hover((st) => st.bg(t.selected).text_color(t.foreground)).cursor_pointer()
+          .on_click(() => run("app.palette"))
+          .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
+          .when(Boolean(paletteKey), (el) => el.child(div().flex_none().text_size(11).child(paletteKey))))))
       .child(h_flex().h(31).flex_none().pl(narrow ? 0 : 14).pr(narrow ? 0 : 8).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(narrow, (el) => el.justify_center())
         .when(!narrow, (el) => el.child(h_flex().gap(8).items_center()

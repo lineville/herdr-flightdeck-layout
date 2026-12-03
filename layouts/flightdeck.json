@@ -1,6 +1,108 @@
 {
   "id": "root",
   "type": "row",
+  "options": {
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "description": "Space between panes, Flight Deck and the side panel.",
+      "default": "8",
+      "choices": [
+        {
+          "value": "4",
+          "label": "4"
+        },
+        {
+          "value": "8",
+          "label": "8"
+        },
+        {
+          "value": "12",
+          "label": "12"
+        }
+      ],
+      "set": {
+        "4": {
+          "work-body": {
+            "gap": 4,
+            "padding": 4
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 4
+              }
+            }
+          }
+        },
+        "12": {
+          "work-body": {
+            "gap": 12,
+            "padding": 12
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 12
+              }
+            }
+          }
+        }
+      }
+    },
+    "sidebar_button": {
+      "kind": "choice",
+      "label": "Sidebar button",
+      "description": "What clicking the sidebar button does.",
+      "default": "rail",
+      "choices": [
+        {
+          "value": "rail",
+          "label": "Fold to rail"
+        },
+        {
+          "value": "hide",
+          "label": "Hide"
+        }
+      ]
+    },
+    "space_marks": {
+      "kind": "choice",
+      "label": "Space marks",
+      "description": "How spaces are marked in the tree.",
+      "default": "logo",
+      "choices": [
+        {
+          "value": "logo",
+          "label": "Logo"
+        },
+        {
+          "value": "letter",
+          "label": "Letter"
+        },
+        {
+          "value": "color",
+          "label": "Color"
+        }
+      ]
+    },
+    "helpers": {
+      "kind": "choice",
+      "label": "Sub-agents",
+      "description": "How an agent's sub-agents start in the tree. Your own folds are kept.",
+      "default": "show",
+      "choices": [
+        {
+          "value": "show",
+          "label": "Show"
+        },
+        {
+          "value": "folded",
+          "label": "Folded"
+        }
+      ]
+    }
+  },
   "children": [
     {
       "id": "sidebar",
@@ -10,7 +112,10 @@
           "id": "brand",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome"
+            "mod": "sheet-side",
+            "props": {
+              "part": "top"
+            }
           },
           "size": {
             "px": 46
@@ -38,13 +143,13 @@
           "id": "sidebar-footer",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome",
+            "mod": "sheet-side",
             "props": {
-              "footer": true
+              "part": "foot"
             }
           },
           "size": {
-            "px": 69
+            "px": 32
           }
         }
       ],
@@ -76,19 +181,21 @@
           "type": "row",
           "children": [
             {
+              "id": "sheet-left-margin",
+              "type": "row",
+              "size": {
+                "px": 0
+              },
+              "hidden": true,
+              "children": []
+            },
+            {
               "id": "main",
               "type": "block",
               "content": {
                 "tab": "active",
                 "pane": {
-                  "header": {
-                    "content": {
-                      "mod": "pane"
-                    },
-                    "reveal": "always",
-                    "height": 30,
-                    "position": "top"
-                  },
+                  "gap": 8,
                   "background": "background",
                   "border": {
                     "width": 1,
@@ -98,15 +205,31 @@
                     "width": 1,
                     "color": "accent"
                   },
-                  "radius": 10,
-                  "gap": 8,
-                  "lone": true
+                  "corners": {
+                    "radii": [
+                      11,
+                      11,
+                      11,
+                      11
+                    ],
+                    "outside": "canvas"
+                  },
+                  "veil": 0.15,
+                  "lone": true,
+                  "header": {
+                    "content": {
+                      "mod": "sheet-pane"
+                    },
+                    "program_background": true,
+                    "height": 32
+                  }
                 }
               },
               "size": {
                 "weight": 1
               },
-              "min": 360
+              "min": 360,
+              "background": "canvas"
             },
             {
               "id": "flightdeck",
@@ -122,7 +245,7 @@
                 "width": 1,
                 "color": "border"
               },
-              "radius": 10
+              "radius": 11
             },
             {
               "id": "panel",
@@ -136,14 +259,20 @@
                       "id": "files",
                       "type": "block",
                       "content": {
-                        "mod": "deck-files"
+                        "mod": "deck-files",
+                        "props": {
+                          "bare": true
+                        }
                       }
                     },
                     {
                       "id": "changes",
                       "type": "block",
                       "content": {
-                        "mod": "changes"
+                        "mod": "changes",
+                        "props": {
+                          "bare": true
+                        }
                       }
                     }
                   ],
@@ -155,7 +284,17 @@
               },
               "min": 280,
               "max": 900,
-              "hidden": true
+              "hidden": true,
+              "background": "background",
+              "corners": {
+                "radii": [
+                  11,
+                  11,
+                  11,
+                  11
+                ],
+                "outside": "canvas"
+              }
             }
           ],
           "padding": 8,
@@ -172,15 +311,9 @@
                 "mod": "spotify-mini"
               },
               "size": {
-                "px": 440
-              }
-            },
-            {
-              "id": "status",
-              "type": "block",
-              "content": {
-                "mod": "workspace-status"
-              }
+                "weight": 1
+              },
+              "min": 160
             },
             {
               "id": "kind",
@@ -206,7 +339,8 @@
           "size": {
             "px": 28
           },
-          "resizable": false
+          "resizable": false,
+          "background": "chrome"
         }
       ],
       "resizable": false
@@ -214,8 +348,8 @@
   ],
   "background": "canvas",
   "terminal_padding": [
-    14,
-    12
+    6,
+    18
   ],
   "divider": {
     "width": 1,

@@ -1,1 +1,16 @@
-{ "place": "none", "size": 720, "title": "Flight Deck" }
+{
+  "place": "none",
+  "size": 720,
+  "title": "Flight Deck",
+  "palette": [
+    {
+      "title": "Flight Deck: show or hide",
+      "command": "layout.toggle",
+      "args": {
+        "id": "flightdeck"
+      },
+      "group": "Flight Deck",
+      "words": "fleet agents orbit map"
+    }
+  ]
+}

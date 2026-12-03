@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { randomBytes } from "crypto";
-import { run, props, closeOverlay, theme, spaces, panes, exec, home, shared, setShared } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, shared, setShared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
@@ -15,14 +15,30 @@ function place(s, all = panes()) {
   return all.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
 }
 
-// Checkouts go to <ROOT>/<repo>/<branch, slashes as dashes>.
-const ROOT = (home) => `${home}/.herdr/worktrees`;
+// The mod owns this preference; paths belong to the space's machine, not the app.
+async function root(userHome) {
+  const raw = await readTextFile(`${appHome()}/settings.json`);
+  const directory = (raw === null ? {} : JSON.parse(raw))?.worktrees?.directory ?? "~/.herdr/worktrees";
+  if (typeof directory !== "string" || !directory.trim()) throw new Error("worktrees.directory must be a non-empty path.");
+  let path = directory.replace(/\\/g, "/");
+  if (path === "~" || path.startsWith("~/")) path = userHome.replace(/\\/g, "/").replace(/\/$/, "") + path.slice(1);
+  if (!path.startsWith("/") && !/^[A-Za-z]:\//.test(path)) throw new Error("worktrees.directory must be an absolute path or start with ~/.");
+  return path.replace(/\/+$/, "");
+}
 // Home as ~ (git says C:/Users/x where Windows says C:\Users\x).
 const tilde = (path, userHome) => {
   const [p, h] = [path, userHome].map((s) => s.replace(/\\/g, "/"));
   return p.startsWith(h) ? `~${p.slice(h.length)}` : path;
 };
-const slug = (branch) => branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+const slug = (branch) => {
+  const normalized = branch.normalize("NFC");
+  const name = normalized.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-").replace(/^-+|-+$/g, "");
+  if (name) return name;
+  // Hash the original name so symbol-only branches do not share a folder.
+  let hash = 2166136261;
+  for (const char of normalized) hash = Math.imul(hash ^ char.codePointAt(0), 16777619);
+  return `branch-${(hash >>> 0).toString(16).padStart(8, "0")}`;
+};
 const ago = (s) => {
   const d = Date.now() / 1000 - s;
   return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m` : d < 86400 ? `${Math.round(d / 3600)}h` : d < 86400 * 60 ? `${Math.round(d / 86400)}d` : `${Math.round(d / 86400 / 30)}mo`;
@@ -31,9 +47,11 @@ const ago = (s) => {
 // Every checkout of a repo (`git worktree list`), the main one first, then
 // the most recently committed: { path, branch, main, at }.
 async function checkouts(repo, on) {
-  const list = await git(repo.main, ["worktree", "list", "--porcelain"], on);
-  if (!list.ok) return [];
-  const refs = await git(repo.main, ["for-each-ref", "--format=%(refname:short)%09%(committerdate:unix)", "refs/heads"], on);
+  const [list, refs] = await Promise.all([
+    git(repo.main, ["worktree", "list", "--porcelain"], on),
+    git(repo.main, ["for-each-ref", "--format=%(refname:short)%09%(committerdate:unix)", "refs/heads"], on),
+  ]);
+  if (!list.ok) throw new Error(list.err || "git worktree list failed.");
   const when = new Map(refs.out.split("\n").map((l) => l.split("\t")).map(([b, at]) => [b, Number(at) || 0]));
   const out = [];
   for (const block of list.out.split(/\n\n+/)) {
@@ -104,16 +122,24 @@ async function submodules(top, on) {
 // The repo a folder belongs to: its main checkout and name, and whether
 // the folder is itself a linked worktree. null outside git.
 async function repoOf(folder, on) {
-  const top = await git(folder, ["rev-parse", "--show-toplevel"], on);
-  const common = await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], on);
-  if (!top.ok || !common.ok) return null;
+  const [top, common] = await Promise.all([
+    git(folder, ["rev-parse", "--show-toplevel"], on),
+    git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], on),
+  ]);
+  if (!top.ok) {
+    if (/^fatal: not a git repository\b/i.test(top.err)) return null;
+    throw new Error(top.err || "git rev-parse --show-toplevel failed.");
+  }
+  if (!common.ok) throw new Error(common.err || "git rev-parse --git-common-dir failed.");
   const main = common.out.endsWith("/.git") ? common.out.slice(0, -5) : common.out;
-  return { top: top.out, main, name: main.split("/").pop(), linked: main !== top.out };
+  // A bare repo hidden beside its worktrees (<project>/.bare) is named after its project.
+  const parts = main.split("/"), name = parts.at(-1) === ".bare" ? parts.at(-2) : parts.at(-1);
+  return { top: top.out, main, name, linked: main !== top.out };
 }
 
 // Closes the terminals in `top`: tabs wholly in it close, panes in it of mixed tabs
 // close, and the space stays open (a tab at `main` opens first if nothing would be
-// left). Returns whether anything closed.
+// left). Returns the addresses of the terminals it closes.
 function closeIn(space, top, main) {
   if (!space?.tabs) return false;
   const all = panes();
@@ -127,7 +153,7 @@ function closeIn(space, top, main) {
     if (x.whole) run("tab.close", { id: x.t.id, confirmed: true });
     else for (const p of x.gone) run("pane.close", { pane: p.pane });
   }
-  return plan.some((x) => x.gone.length > 0);
+  return plan.flatMap((x) => x.gone.map((p) => p.terminal));
 }
 
 export default class Worktree extends View {
@@ -162,6 +188,7 @@ export default class Worktree extends View {
           if (result.code !== 0 || !result.stdout.trim()) throw new Error("Could not find the remote home folder.");
           this.userHome = result.stdout.trim().replace(/\\/g, "/");
         }
+        if (!this.opening && props()?.action !== "remove") this.root = await root(this.userHome);
         this.folder = props()?.folder || place(this.space()) || this.userHome;
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
@@ -197,14 +224,13 @@ export default class Worktree extends View {
   }
 
   async work(cx) {
-    if (this.busy || !this.repo) return;
+    const remove = props()?.action === "remove";
+    const rename = props()?.action === "rename";
+    if (this.busy || !this.repo || ((remove || rename) && !this.repo.linked)) return;
     this.busy = true;
     this.error = "";
     cx.notify();
-    try {
-      const a = props().action;
-      this.error = a === "remove" ? await this.remove() : a === "rename" ? await this.rename() : await this.create();
-    }
+    try { this.error = remove ? await this.remove(cx) : rename ? await this.rename(cx) : await this.create(); }
     catch (error) { this.error = String(error); }
     this.busy = false;
     if (!this.error) this.close();
@@ -214,7 +240,7 @@ export default class Worktree extends View {
   async create() {
     const branch = this.text.trim();
     if (!branch) return "Type a branch name.";
-    const path = `${ROOT(this.userHome)}/${this.repo.name}/${slug(branch)}`;
+    const path = `${this.root}/${this.repo.name}/${slug(branch)}`;
     const exists = (await git(this.repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], this.on)).ok;
     const add = exists ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, "HEAD"];
     const r = await git(this.repo.top, add, this.on, 600_000);
@@ -244,7 +270,7 @@ export default class Worktree extends View {
     else run("space.new", { folder: c.path, machine: this.on ?? "" });
   }
 
-  async remove() {
+  async remove(cx) {
     const status = await git(this.repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on);
     if (!status.ok) return status.err || "git status failed.";
     // git refuses a worktree with submodules unless forced, because their
@@ -255,8 +281,21 @@ export default class Worktree extends View {
     this.dirty ||= status.out !== "";
     this.unpushed = [...new Set([...this.unpushed, ...unpushed])];
     if (changed) return "It changed since this opened. Enter again removes it anyway.";
-    // Terminals first: a shell sitting in the folder keeps it busy.
-    closeIn(spaces().find((x) => x.id === props().space), this.repo.top, this.repo.main);
+    const list = await git(this.repo.main, ["-c", "core.quotePath=false", "worktree", "list", "--porcelain"], this.on);
+    if (!list.ok) return list.err || "git worktree list failed.";
+    const checkout = list.out.split(/\n\n+/).map((record) => record.split("\n"))
+      .find(([path]) => path === `worktree ${this.repo.top}`);
+    const lock = checkout?.find((field) => field === "locked" || field.startsWith("locked "));
+    if (lock) return lock === "locked" ? "This worktree is locked." : `This worktree is locked: ${lock.slice(7)}`;
+
+    // Terminals first: a shell sitting in the folder keeps it busy. Closing queues the
+    // kills, so wait for the programs to stop writing before the folder goes.
+    this.closingTerminals = new Set([...(this.closingTerminals ?? []), ...closeIn(spaces().find((x) => x.id === props().space), this.repo.top, this.repo.main)]);
+    const deadline = Date.now() + 10_000;
+    while (this.closingTerminals.size && terminals().some((t) => t.state === "live" && this.closingTerminals.has(t.address))) {
+      if (Date.now() >= deadline) return "The worktree's terminals haven't stopped yet. Press Enter to check again.";
+      await cx.sleep(50);
+    }
     const force = this.dirty || mods.length > 0;
     const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
     if (!r.ok) return r.err || "git worktree remove failed.";
@@ -278,13 +317,13 @@ export default class Worktree extends View {
     if (to === from) return "That's the current name.";
     if (!(await git(top, ["check-ref-format", "--branch", to], this.on)).ok) return `${to} isn't a valid branch name.`;
     if ((await git(this.repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${to}`], this.on)).ok) return `Branch ${to} already exists.`;
-    const path = `${ROOT(this.userHome)}/${this.repo.name}/${slug(to)}`;
+    const path = `${this.root}/${this.repo.name}/${slug(to)}`;
     const moving = path !== top;
     if (moving) {
       if ((await exec("test", ["-e", path], { on: this.on })).code === 0) return `${tilde(path, this.userHome)} already exists.`;
     }
     const space = spaces().find((x) => x.id === props().space);
-    const had = moving && closeIn(space, top, this.repo.main);
+    const had = moving && closeIn(space, top, this.repo.main).length > 0;
     if (moving) {
       const mv = await git(this.repo.main, ["worktree", "move", top, path], this.on, 600_000);
       // git decides whether submodules block the move. If it refuses, reopen a terminal where it was.
@@ -368,7 +407,8 @@ export default class Worktree extends View {
       .text_size(13)
       .child(h_flex().child(div().flex_1().font_semibold().text_color(t.foreground).child(`Open worktree${r ? ` of ${r.name}` : ""}`)).child(div().text_size(11).text_color(t.dim).child(r ? count : "")))
       .when(r === undefined || (r && this.list === undefined), (el) => el.child(div().text_color(t.muted).child("\u2026")))
-      .when(r === null, (el) => el.child(div().text_color(t.muted).child(`${this.folder ? tilde(this.folder, this.userHome ?? "") : "This folder"} is not in a git repository.`)))
+      .when(r === null && !this.error, (el) => el.child(div().text_color(t.muted).child(`${this.folder ? tilde(this.folder, this.userHome ?? "") : "This folder"} is not in a git repository.`)))
+      .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
       .when(Boolean(r && this.list), (el) =>
         el
           .child(Input.new(this.input).h(32).px(10).items_center().rounded(6).border(1).border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))
@@ -396,7 +436,6 @@ export default class Worktree extends View {
     if (this.opening) return this.renderOpen(t);
     const remove = props()?.action === "remove";
     const rename = this.renaming;
-    const s = this.space();
     const r = this.repo;
     const title = remove ? `Remove worktree ${r?.top ? base(r.top) : ""}?` : rename ? `Rename worktree ${props()?.from ?? ""}` : `New worktree${r ? ` of ${r.name}` : ""}`;
     const detail =
@@ -411,8 +450,8 @@ export default class Worktree extends View {
             : rename
               ? !r.linked
                 ? "This is the repository's main checkout, not a worktree."
-                : `Renames the local branch and moves the folder to ${tilde(ROOT(this.userHome), this.userHome)}/${r.name}/<new name>. Its terminals close and one reopens there. The remote branch keeps its name.`
-              : `A new tab running Pi on a checkout in ${tilde(ROOT(this.userHome), this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
+                : `Renames the local branch and moves the folder to ${tilde(this.root, this.userHome)}/${r.name}/<new name>. Its terminals close and one reopens there. The remote branch keeps its name.`
+              : `A new tab running Pi on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
     const blocked = !r || ((remove || rename) && !r.linked);
     return v_flex()
       .id("worktree")
@@ -424,7 +463,7 @@ export default class Worktree extends View {
       .bg(t.popover)
       .text_size(13)
       .child(div().font_semibold().text_color(t.foreground).child(title))
-      .child(div().text_color(t.muted).child(detail))
+      .when(r !== null || !this.error, (el) => el.child(div().text_color(t.muted).child(detail)))
       .when(remove && this.dirty, (el) => el.child(div().text_color(t.blocked).child("It has uncommitted changes: they will be lost.")))
       .when(remove && this.unpushed.length > 0, (el) => el.child(div().text_color(t.blocked).child(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
       .when(!remove && !blocked, (el) =>
