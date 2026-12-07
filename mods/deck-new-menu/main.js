@@ -1,7 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, focused, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
-import { randomBytes } from "crypto";
+import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -58,19 +57,9 @@ function shortcut(name) {
   return formatShortcut(k?.keys, window()?.platform === "macos");
 }
 
-// Agents herdr-chat can draw. Their rows open a chat tab; Option-click starts the terminal UI.
-const CHAT = new Set(["pi", "claude", "codex"]);
-
-function startAgent(agent, space, tui = false) {
-  if (tui || !CHAT.has(agent.key) || space?.machine) {
-    // PI_TUI=1: the shell's `pi` function (herdr-pi-chat.zsh) would otherwise open a chat.
-    run("tab.new", { name: agent.name, space: space?.id, argv: agent.key === "pi" ? ["env", "PI_TUI=1", ...agent.run] : agent.run });
-    return;
-  }
-  const f = focused();
-  const cwd = (f?.space === space?.id && f?.cwd) || space?.folder || null;
-  const chat = `c-${randomBytes(4).toString("hex")}`;
-  run("tab.new", { name: agent.key, space: space?.id, mod: "chat", props: { chat, provider: agent.key, ...(cwd ? { cwd } : {}) } });
+// Every agent starts as its terminal UI. Chats (herdr-chat) open from Cmd+I only.
+function startAgent(agent, space) {
+  run("tab.new", { name: agent.name, space: space?.id, argv: agent.run });
 }
 
 export default class NewMenu extends View {
@@ -111,10 +100,10 @@ export default class NewMenu extends View {
         startAgent(agent, space);
       })
       .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
-      .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent \u00b7 \u2325-click for terminal UI"))
+      .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
-          (e) => startAgent(a, space, Boolean(e?.modifiers?.alt)), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
+          () => startAgent(a, space), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
         .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…"))))
       .child(div().h(1).mx(4).my(5).bg(t.border))
       .child(this.row("space", div().w(14).child("+"), "New space", () => run("space.new"), shortcut("space.new")))

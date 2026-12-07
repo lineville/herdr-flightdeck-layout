@@ -8,19 +8,11 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { randomBytes } from "crypto";
 import { spaces, panes, agents, terminals, focused, setAgentOrder, run, openOverlay, exec, theme, shared, setShared, layout, layoutOptions, keys, window, pickFolder, appHome, notify, nextCommand } from "herdr";
 
 // Worktree colors. Kept clear of status colors (green, orange, amber) and the deck's cyan.
 export const HUES = ["#8cabff", "#58d6b5", "#f257a5", "#b061ff", "#d9c27a", "#c0c4ff", "#e08cff", "#7fa7c9"];
 // Space avatar colors, by stored name.
-// Pi in a worktree: a herdr-chat chat tab, or the terminal UI with `tui` (Option-click) or on another
-// machine (herdr-chat runs on this Mac only). PI_TUI=1 tells the shell's `pi` function to stay a TUI.
-function newPi(s, folder, name, tui) {
-  if (tui || s.machine) return run("tab.new", { space: s.id, folder, name, argv: ["env", "PI_TUI=1", "pi"] });
-  run("tab.new", { space: s.id, name, mod: "chat", props: { chat: `c-${randomBytes(4).toString("hex")}`, provider: "pi", cwd: folder } });
-}
-
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 const SPACE_PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -479,7 +471,7 @@ export default class Spaces extends View {
     const on = this.caffeine;
     return div().id("caffeinate").size(24).flex_none().flex().items_center().justify_center().rounded(6)
       .tooltip(on ? "Caffeinated: the Mac won't sleep while plugged in. Click to allow sleep." : "Caffeinate: keep the Mac awake so agents keep running")
-      .when(on, (el) => el.bg(t.selected).text_color(t.working))
+      .when(on, (el) => el.bg(t.selected).text_color(t.accent))
       .when(!on, (el) => el.hover((st) => st.bg(t.hover).text_color(t.foreground)))
       .on_click((_e, cx) => this.toggleCaffeine(cx))
       .child(svg("mods/deck-spaces/coffee.svg").size(14));
@@ -792,7 +784,7 @@ export default class Spaces extends View {
   }
 
   status(t, s, size = 12) {
-    if (s === "working") return div().size(7).mx(3).flex_none().rounded(4).bg(t.working);
+    if (s === "working") return div().size(7).mx(3).flex_none().rounded(4).bg(t.accent);
     if (s === "blocked") return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (s === "done") return div().size(7).mx(3).flex_none().rounded(4).bg(t.done ?? t.dim);
     if (s === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
@@ -858,7 +850,7 @@ export default class Spaces extends View {
       return ps.length && ps.every((x) => x.cwd && inside(x.cwd, g.path));
     });
     const empty = g.panes.length === 0;
-    const count = 3 + (pr ? 1 : 0) + (ticket ? 1 : 0) + (mine.length ? 1 : 0) + (empty ? 1 : 0) + (g.git && !g.main ? 1 : 0) + (g.git && !g.main && g.branch ? 1 : 0);
+    const count = 2 + (pr ? 1 : 0) + (ticket ? 1 : 0) + (mine.length ? 1 : 0) + (empty ? 1 : 0) + (g.git && !g.main ? 1 : 0) + (g.git && !g.main && g.branch ? 1 : 0);
     this.menu({ kind: "worktree", space: s.id, path: g.path, branch: g.branch, main: g.main, git: g.git, empty, pr, ticket }, 36 + count * 30);
   }
 
@@ -1079,7 +1071,7 @@ export default class Spaces extends View {
       .when(folded && g.agents.length > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(g.agents.length))))
       .when(folded && worst && worst !== "idle", (el) => el.child(this.status(t, worst)))
       .when(Boolean(badge), (el) => el.child(badge))
-      .child(this.plus(`ag-new-${s.id}-${g.path}`, "New Pi chat here (\u2325-click: terminal UI)", t, (e) => newPi(s, g.path, g.branch, Boolean(e?.modifiers?.alt))));
+      .child(this.plus(`ag-new-${s.id}-${g.path}`, "New terminal here", t, () => run("tab.new", { space: s.id, folder: g.path, name: g.branch })));
   }
 
   agentRows(g, color, t, indent = 0) {
@@ -1102,7 +1094,7 @@ export default class Spaces extends View {
           ? this.shimmer(`a:${a.address}`, agentLabel(a, cwdOf.get(a.pane)), t.dim, t.foreground)
           : div().flex_1().min_w(0).truncate().text_color(quiet ? t.muted : t.foreground).child(agentLabel(a, cwdOf.get(a.pane))))
         .when(kids.length > 0, (el) => el.child(div().id(`helpers-${a.address}`).h(16).min_w(16).px(4).flex_none().flex().items_center().justify_center().rounded(4)
-          .text_size(11).text_color(folded && worstKid === "blocked" ? t.blocked : folded && worstKid === "working" ? t.working : t.dim)
+          .text_size(11).text_color(folded && worstKid === "blocked" ? t.blocked : folded && worstKid === "working" ? t.accent : t.dim)
           .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(folded ? "Show sub-agents" : "Hide sub-agents")
           .on_click((_e, cx) => {
             cx.stop_propagation();
@@ -1229,7 +1221,7 @@ export default class Spaces extends View {
         .when(!narrow, (el) => el.child(h_flex().gap(8).items_center()
           .child("Spaces")
           .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`${needs} need${needs === 1 ? "s" : ""} you`)))
-          .when(busy > 0, (el) => el.child(div().text_color(t.working).child(`${busy} working`)))))
+          .when(busy > 0, (el) => el.child(div().text_color(t.accent).child(`${busy} working`)))))
         .child(h_flex().gap(2).items_center()
           .when(!narrow, (el) => el.child(this.caffeineButton(t)))
           .child(div().id("space-new").size(24).flex_none().flex().items_center().justify_center().rounded(6).tooltip("Open a repo as a space")

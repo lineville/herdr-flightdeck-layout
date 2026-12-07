@@ -25,7 +25,10 @@
         "4": {
           "work-body": {
             "gap": 4,
-            "padding": 4
+            "padding": [
+              0,
+              4
+            ]
           },
           "main": {
             "content": {
@@ -33,18 +36,31 @@
                 "gap": 4
               }
             }
+          },
+          "work-bottom": {
+            "size": {
+              "px": 4
+            }
           }
         },
         "12": {
           "work-body": {
             "gap": 12,
-            "padding": 12
+            "padding": [
+              0,
+              12
+            ]
           },
           "main": {
             "content": {
               "pane": {
                 "gap": 12
               }
+            }
+          },
+          "work-bottom": {
+            "size": {
+              "px": 12
             }
           }
         }
@@ -172,7 +188,7 @@
             "mod": "deck-tabs"
           },
           "size": {
-            "px": 42
+            "px": 46
           },
           "window_drag": true
         },
@@ -199,7 +215,7 @@
                   "background": "background",
                   "border": {
                     "width": 1,
-                    "color": "border"
+                    "color": "background"
                   },
                   "focus": {
                     "width": 1,
@@ -222,7 +238,8 @@
                     },
                     "program_background": true,
                     "height": 32
-                  }
+                  },
+                  "focus_lone": false
                 }
               },
               "size": {
@@ -297,8 +314,19 @@
               }
             }
           ],
-          "padding": 8,
+          "padding": [
+            0,
+            8
+          ],
           "gap": 8
+        },
+        {
+          "id": "work-bottom",
+          "type": "row",
+          "size": {
+            "px": 8
+          },
+          "children": []
         },
         {
           "id": "status-row",
