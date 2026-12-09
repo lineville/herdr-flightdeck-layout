@@ -4,12 +4,13 @@
 // takes its worktree's color, so craft working in one branch share a hue. Sub-agents circle
 // their parent in flight, or the planet when their parent is docked.
 // Fleet mode lays the planets out on a grid that fits the view; System mode shows one.
-// Styled dark and flat: grayscale chrome, one cyan accent (#2EE6FF), IBM Plex Sans and Mono.
+// Styled flat with IBM Plex Sans and Mono: dark mode keeps its own black-and-cyan cockpit,
+// while light themes follow Herdr's active theme() with light-adapted starfield and craft art.
 // Planets are the one place with colour: each space gets its own world from planets/.
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, focused, hc, props, run, settings, shared, spaces, terminals, terminalRows, panes } from "herdr";
+import { agents, focused, hc, props, run, settings, shared, spaces, terminals, terminalRows, panes, theme } from "herdr";
 import { createDemo } from "./demo.js";
 import {
   DEFAULT_VIEW, LAND_MS, LAUNCH_MS, PITCH_MAX, PITCH_MIN, R_RATE, TAU, ZOOM_MAX, ZOOM_MIN, add, ascent, camera, clamp01,
@@ -53,13 +54,87 @@ const ASSET = "mods/flightdeck";
 const SANS = "IBM Plex Sans";
 const MONO = "IBM Plex Mono";
 
-const C = {
-  bg: "#000000", surface: "#121212", surface2: "#1f1f1f", surface3: "#272825",
+const DARK = {
+  light: false,
+  bg: "#000000", spaceBg: "#000000", surface: "#121212", surface2: "#1f1f1f", surface3: "#272825",
   fg: "#edefea", fg2: "#b3b5b0", fg3: "#7b7c79", hairline: "#222222", border: "#4b4c4a", borderActive: "#eeefec",
-  gray80: "#353534", accent: "#2ee6ff",
+  accent: "#2ee6ff",
   success: "#5bd65f", successBg: "#66ff6949", warning: "#ff844d", warningBg: "#ff530e4a",
   neutral: "#b3b5b0", neutralBg: "#fffffa30", advisory: "#ffca42",
+  plateBg: "#000000cc", plateBorder: null,
+  orbit: "#b3b5b0", orbitNear: "8c", orbitFar: "4d", moonNear: "80", moonFar: "33",
 };
+
+function hexRgb(hex) {
+  const s = String(hex ?? "").replace(/^#/, "");
+  if (s.length === 3) return [0, 1, 2].map((i) => parseInt(s[i] + s[i], 16));
+  if (s.length >= 6) return [0, 2, 4].map((i) => parseInt(s.slice(i, i + 2), 16));
+  return null;
+}
+
+function luminance(hex) {
+  const rgb = hexRgb(hex);
+  if (!rgb || rgb.some(Number.isNaN)) return 0;
+  return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+}
+
+function withAlpha(hex, aa) {
+  const rgb = hexRgb(hex);
+  if (!rgb || rgb.some(Number.isNaN)) return hex;
+  const base = rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+  return `#${base}${aa}`;
+}
+
+// Darkens bright worktree and space hues so text and leaders stay legible on light themes.
+function legibleOnLight(hex) {
+  const rgb = hexRgb(hex);
+  if (!rgb || rgb.some(Number.isNaN)) return hex;
+  const lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+  if (lum <= 0.44) return hex;
+  const k = 0.44 / lum;
+  return `#${rgb.map((v) => Math.max(0, Math.min(255, Math.round(v * k))).toString(16).padStart(2, "0")).join("")}`;
+}
+
+function mixHex(a, b, t) {
+  const ra = hexRgb(a), rb = hexRgb(b);
+  if (!ra || !rb) return a;
+  return `#${[0, 1, 2].map((i) => Math.max(0, Math.min(255, Math.round(ra[i] + (rb[i] - ra[i]) * t))).toString(16).padStart(2, "0")).join("")}`;
+}
+
+function palette() {
+  const t = theme() ?? {};
+  const bg = t.background || t.surface || "#000000";
+  if (luminance(bg) <= 0.5) return DARK;
+  const fg = t.foreground || "#20201f";
+  const muted = t.muted || "#636462";
+  const dim = t.dim || muted;
+  const border = t.border || "#dcddd9";
+  const accent = t.accent || "#007f82";
+  const success = t.done || t.ansi2 || "#008310";
+  const warning = t.blocked || t.ansi1 || "#d9111b";
+  const advisory = t.working || t.ansi3 || "#9e6e00";
+  // Keep the cockpit space canvas a muted gray rather than stark pure white.
+  const rawSpace = t.canvas || t.raised || bg;
+  const spaceLum = luminance(rawSpace);
+  const spaceBg = spaceLum > 0.88 ? mixHex(rawSpace, fg, Math.min(0.22, (spaceLum - 0.87) / Math.max(0.1, spaceLum - luminance(fg)))) : rawSpace;
+  return {
+    light: true,
+    bg,
+    spaceBg,
+    surface: t.chrome || t.raised || t.popover || "#f6f7f4",
+    surface2: t.hover || t.raised || "#e7e8e4",
+    surface3: t.selected || t.hover || "#e0e1dc",
+    fg, fg2: muted, fg3: dim,
+    hairline: border, border: t.input || border, borderActive: fg,
+    accent,
+    success, successBg: withAlpha(success, "22"),
+    warning, warningBg: withAlpha(warning, "20"),
+    neutral: muted, neutralBg: withAlpha(fg, "14"),
+    advisory,
+    plateBg: withAlpha(bg, "eb"), plateBorder: withAlpha(border, "cc"),
+    orbit: muted, orbitNear: "85", orbitFar: "42", moonNear: "78", moonFar: "30",
+  };
+}
 
 // Fallback orbit hues, for craft whose worktree isn't known (the demo, another layout).
 const ORBIT_HUES = ["#8cabff", "#58d6b5", "#f257a5", "#b061ff", "#d9c27a", "#c0c4ff"];
@@ -81,14 +156,9 @@ const PLANETS = [
   { file: "magenta", size: 0.88, extent: 1 },
 ];
 const hashOf = (s) => { let h = 2166136261; for (const ch of String(s)) h = Math.imul(h ^ ch.codePointAt(0), 16777619); return h >>> 0; };
-const ORBIT_GRAY = C.fg2; // orbits stay neutral so they don't compete with the craft
-const ORBIT_NEAR_ALPHA = "8c"; // 55%
-const ORBIT_FAR_ALPHA = "4d"; // 30%
 const ORBIT_DOTS = [1.5, 5];
 // A sub-agent's orbit ring rides along with its parent: a little brighter than the big
 // orbits on its near side so a crew reads as moons on tracks, not a loose cluster.
-const MOON_NEAR_ALPHA = "80"; // 50%
-const MOON_FAR_ALPHA = "33"; // 20%
 const MOON_DOTS = [1.5, 4];
 // Only craft in flight draw their orbit; descending, landed and docked craft don't.
 const IN_FLIGHT = new Set(["launch", "orbit", "hold"]);
@@ -103,11 +173,12 @@ const HEAD_H = 24;
 const FRAME_MS = 33;
 const CLOCK_MS = 1000; // the rest of the view redraws this often while craft move, for its clocks
 
-const STATUS = {
-  working: { badge: "In orbit", text: C.neutral, bg: C.neutralBg, mark: C.accent },
-  blocked: { badge: "Needs you", text: C.warning, bg: C.warningBg, mark: C.warning },
-  done: { badge: "Landed", text: C.success, bg: C.successBg, mark: C.success },
-  idle: { badge: "Docked", text: C.neutral, bg: C.neutralBg, mark: C.neutral },
+const STATUS_KEYS = new Set(["working", "blocked", "done", "idle"]);
+const statusLook = (p, status) => {
+  if (status === "working") return { badge: "In orbit", text: p.neutral, bg: p.neutralBg, mark: p.accent };
+  if (status === "blocked") return { badge: "Needs you", text: p.warning, bg: p.warningBg, mark: p.warning };
+  if (status === "done") return { badge: "Landed", text: p.success, bg: p.successBg, mark: p.success };
+  return { badge: "Docked", text: p.neutral, bg: p.neutralBg, mark: p.neutral };
 };
 
 // The last 16 rows of a terminal's attached view as text, or null when it has no view.
@@ -324,12 +395,15 @@ export default class FlightDeck extends View {
   }
 
   hue(c) {
-    return this.worktree(this.agentBy?.get(c.address))?.color ?? orbitHue(c.slot);
+    const raw = this.worktree(this.agentBy?.get(c.address))?.color ?? orbitHue(c.slot);
+    return this.pal?.light ? legibleOnLight(raw) : raw;
   }
 
   spaceColor(id) {
+    const p = this.pal ?? DARK;
     const c = (shared("space.colors") ?? {})[id] ?? "ansi6";
-    return c.startsWith("#") ? c : MARK[c] ?? C.fg3;
+    const raw = c.startsWith("#") ? c : MARK[c] ?? p.fg3;
+    return p.light ? legibleOnLight(raw) : raw;
   }
 
   // Paneless sub-agents can report status in terminals() without appearing in agents().
@@ -349,7 +423,7 @@ export default class FlightDeck extends View {
         if (seen.has(t.address)) continue;
         seen.add(t.address);
         const status = t.status === "error" ? "blocked" : t.status;
-        if (!Object.hasOwn(STATUS, status)) { addKids(t.address, anchor); continue; }
+        if (!STATUS_KEYS.has(status)) { addKids(t.address, anchor); continue; }
         const a = { address: t.address, space: anchor.space, tab: anchor.tab, status, since: t.status_ms ?? null,
           title: t.name || t.template, app: t.report?.app, program: t.program };
         parents.set(a.address, anchor.address);
@@ -650,6 +724,8 @@ export default class FlightDeck extends View {
   // ---- render -----------------------------------------------------------------------
 
   render() {
+    this.pal = palette();
+    const p = this.pal;
     const shown = this.shown();
     const ids = new Set(shown.map((s) => s.id));
     const { crew, parents } = this.crewSnapshot();
@@ -665,7 +741,7 @@ export default class FlightDeck extends View {
     this.renderedAt = Date.now();
     this.layerDirty = true;
 
-    const root = v_flex().id("root").size_full().bg(C.bg).overflow_hidden()
+    const root = v_flex().id("root").size_full().bg(p.bg).overflow_hidden()
       .when(Boolean(this.resizing), (el) => el.cursor_row_resize())
       .on_mouse_move((e, cx) => {
         if (!this.resizing) return;
@@ -695,67 +771,71 @@ export default class FlightDeck extends View {
   }
 
   hud(shown, list) {
+    const p = this.pal;
     const width = this.size?.width ?? 0;
     const tight = width < 620;
     const count = (s) => list.filter((a) => a.status === s).length;
     const stat = (n, label, color) => h_flex().gap(6).items_center()
-      .child(div().w(6).h(6).bg(n ? color : C.border))
-      .child(mono(11, n ? C.fg2 : C.fg3, 500).child(tight ? String(n) : `${n} ${label}`));
+      .child(div().w(6).h(6).bg(n ? color : p.border))
+      .child(mono(11, n ? p.fg2 : p.fg3, 500).child(tight ? String(n) : `${n} ${label}`));
     const fleet = this.mode === "fleet" && !this.demo;
     const system = !fleet ? shown[0] ?? null : null;
     const following = !this.view || this.view === this.src.focused()?.space;
     const others = this.src.spaces().filter((s) => s.id !== system?.id);
-    const chip = (s) => h_flex().id(`sys-${s.id}`).h(24).px(8).gap(6).items_center().rounded(4).border(1).border_color(C.hairline).cursor_pointer()
-      .hover((st) => st.bg(C.surface2).border_color(C.border))
+    const chip = (s) => h_flex().id(`sys-${s.id}`).h(24).px(8).gap(6).items_center().rounded(4).border(1).border_color(p.hairline).cursor_pointer()
+      .hover((st) => st.bg(p.surface2).border_color(p.border))
       .on_click((_e, cx) => this.setMode("system", s.id, cx))
       .child(div().w(6).h(6).bg(this.spaceColor(s.id)))
-      .child(mono(10.5, C.fg2, 500).child(s.name.toUpperCase()))
-      .when(s.status != null, (el) => el.child(div().w(6).h(6).bg(STATUS[s.status]?.mark ?? C.border)));
+      .child(mono(10.5, p.fg2, 500).child(s.name.toUpperCase()))
+      .when(s.status != null, (el) => el.child(div().w(6).h(6).bg(statusLook(p, s.status).mark)));
     const seg = (mode, label) => h_flex().id(`mode-${mode}`).h(22).px(8).items_center().cursor_pointer()
-      .when(this.mode === mode, (el) => el.bg(C.surface3))
-      .hover((st) => st.bg(C.surface2))
+      .when(this.mode === mode, (el) => el.bg(p.surface3))
+      .hover((st) => st.bg(p.surface2))
       .on_click((_e, cx) => this.setMode(mode, null, cx))
-      .child(mono(10, this.mode === mode ? C.fg : C.fg3, 600).child(label));
+      .child(mono(10, this.mode === mode ? p.fg : p.fg3, 600).child(label));
     const title = fleet ? `FLEET · ${shown.length} ${shown.length === 1 ? "SYSTEM" : "SYSTEMS"}` : (system?.name ?? "NO SYSTEM").toUpperCase();
-    return h_flex().h(HUD_H).flex_none().px(16).gap(12).items_center().justify_between().border_b(1).border_color(C.hairline).bg(C.bg)
+    return h_flex().h(HUD_H).flex_none().px(16).gap(12).items_center().justify_between().border_b(1).border_color(p.hairline).bg(p.bg)
       .child(h_flex().gap(10).items_center().min_w(0).overflow_hidden()
-        .child(div().w(8).h(8).bg(C.accent).flex_none())
-        .when(!tight, (el) => el.child(mono(12, C.fg, 600).child("FLIGHT DECK")).child(mono(12, C.fg3).child("//")))
-        .child(mono(12, C.fg2, 500).truncate().child(title))
-        .when(Boolean(this.demo), (el) => el.child(h_flex().h(20).px(6).items_center().rounded(4).border(1).border_color(C.border).flex_none()
-          .child(mono(10, C.fg3, 600).child("DEMO DATA"))))
-        .when(!fleet && !following, (el) => el.child(h_flex().id("follow").h(24).px(8).items_center().rounded(4).border(1).border_color(C.accent).cursor_pointer()
-          .hover((st) => st.bg(C.surface2))
+        .child(div().w(8).h(8).bg(p.accent).flex_none())
+        .when(!tight, (el) => el.child(mono(12, p.fg, 600).child("FLIGHT DECK")).child(mono(12, p.fg3).child("//")))
+        .child(mono(12, p.fg2, 500).truncate().child(title))
+        .when(Boolean(this.demo), (el) => el.child(h_flex().h(20).px(6).items_center().rounded(4).border(1).border_color(p.border).flex_none()
+          .child(mono(10, p.fg3, 600).child("DEMO DATA"))))
+        .when(!fleet && !following, (el) => el.child(h_flex().id("follow").h(24).px(8).items_center().rounded(4).border(1).border_color(p.accent).cursor_pointer()
+          .hover((st) => st.bg(p.surface2))
           .on_click((_e, cx) => this.setMode("system", null, cx))
-          .child(mono(10.5, C.accent, 600).child("RETURN"))))
-        .when(!fleet && others.length > 0 && width >= 820, (el) => el.child(div().w(1).h(16).bg(C.hairline).flex_none()).child(h_flex().gap(6).children(others.slice(0, 4).map(chip)))))
+          .child(mono(10.5, p.accent, 600).child("RETURN"))))
+        .when(!fleet && others.length > 0 && width >= 820, (el) => el.child(div().w(1).h(16).bg(p.hairline).flex_none()).child(h_flex().gap(6).children(others.slice(0, 4).map(chip)))))
       .child(h_flex().gap(14).flex_none().items_center()
-        .child(stat(count("working"), "IN ORBIT", C.accent))
-        .child(stat(count("blocked"), "HOLDING", C.warning))
-        .child(stat(count("done") + count("idle"), "LANDED", C.success))
-        .when(!this.demo, (el) => el.child(h_flex().rounded(4).border(1).border_color(C.border).overflow_hidden()
+        .child(stat(count("working"), "IN ORBIT", p.accent))
+        .child(stat(count("blocked"), "HOLDING", p.warning))
+        .child(stat(count("done") + count("idle"), "LANDED", p.success))
+        .when(!this.demo, (el) => el.child(h_flex().rounded(4).border(1).border_color(p.border).overflow_hidden()
           .child(seg("fleet", "FLEET")).child(seg("system", "SYSTEM")))));
   }
 
   cockpit(vp, shown, list, tabs) {
+    const p = this.pal;
     const { yaw, pitch, zoom } = this.look;
     const planetOrbits = [...this.craft.values()].filter((c) => this.cams.has(c.space) && !this.orbitParent(c) && IN_FLIGHT.has(c.phase));
-    const key = `${vp.w}x${vp.h}:${yaw}:${pitch}:${zoom}:${this.cells.map((c) => `${c.space.id}@${c.x},${c.y},${c.w},${c.h}`).join("|")}:${planetOrbits.map((c) => `${c.space}/${c.slot}@${c.r.toFixed(2)}`).sort().join(",")}`;
+    const key = `${p.light ? 1 : 0}:${p.orbit}:${vp.w}x${vp.h}:${yaw}:${pitch}:${zoom}:${this.cells.map((c) => `${c.space.id}@${c.x},${c.y},${c.w},${c.h}`).join("|")}:${planetOrbits.map((c) => `${c.space}/${c.slot}@${c.r.toFixed(2)}`).sort().join(",")}`;
     if (!this.orbitCache || this.orbitCache.key !== key) {
       const build = (runs) => runs.filter((r) => r.length > 1).map((r) => {
         let path = PathBuilder.stroke(this.cells.length > 1 ? 1.2 : 1.5).dash_array(ORBIT_DOTS).move_to(r[0][0], r[0][1]);
         for (const pt of r.slice(1)) path = path.line_to(pt[0], pt[1]);
         return path.build();
       });
+      const farColor = withAlpha(p.orbit, p.orbitFar);
+      const nearColor = withAlpha(p.orbit, p.orbitNear);
       const rings = planetOrbits.map((c) => {
-        const p = orbitPaths(this.cams.get(c.space), this.orbit(c));
-        return { far: build(p.far), near: build(p.near), farColor: `${ORBIT_GRAY}${ORBIT_FAR_ALPHA}`, nearColor: `${ORBIT_GRAY}${ORBIT_NEAR_ALPHA}` };
+        const paths = orbitPaths(this.cams.get(c.space), this.orbit(c));
+        return { far: build(paths.far), near: build(paths.near), farColor, nearColor };
       });
       this.orbitCache = { key, rings };
     }
     const layer = (path, color) => (path ? window.paint_path(path, color).absolute().left(0).top(0).w(vp.w).h(vp.h) : null);
-    const farRings = this.orbitCache.rings.flatMap((r) => r.far.map((p) => layer(p, r.farColor)));
-    const nearRings = this.orbitCache.rings.flatMap((r) => r.near.map((p) => layer(p, r.nearColor)));
+    const farRings = this.orbitCache.rings.flatMap((r) => r.far.map((pt) => layer(pt, r.farColor)));
+    const nearRings = this.orbitCache.rings.flatMap((r) => r.near.map((pt) => layer(pt, r.nearColor)));
     this.layerCtx = { vp, tabs };
     const starSide = Math.max(vp.w, vp.h);
     const moved = Math.abs(yaw - DEFAULT_VIEW.yaw) > 1e-3 || Math.abs(pitch - DEFAULT_VIEW.pitch) > 1e-3 || Math.abs(zoom - DEFAULT_VIEW.zoom) > 1e-3;
@@ -765,6 +845,7 @@ export default class FlightDeck extends View {
   // The moving part of the cockpit: moon rings and craft, drawn by `CraftLayer`.
   craftLayer() {
     if (!this.layerCtx || !this.size || !this.rows) return div();
+    const p = this.pal ?? palette();
     const { vp, tabs } = this.layerCtx;
     const moonDur = { duration: this.dur, easing: "linear" };
     const moonPath = (run) => {
@@ -772,10 +853,12 @@ export default class FlightDeck extends View {
       for (const pt of run.slice(1)) path = path.line_to(pt[0], pt[1]);
       return path.build();
     };
+    const moonFar = withAlpha(p.orbit, p.moonFar);
+    const moonNear = withAlpha(p.orbit, p.moonNear);
     const moonRings = (this.moonRings ?? []).map((m) => div().id(`moon-ring-${m.key}`).absolute()
       .left(m.x).top(m.y).w(m.w).h(m.h).opacity(m.opacity)
       .transition("left", moonDur).transition("top", moonDur).transition("opacity", moonDur)
-      .children([...m.far.map((r) => [r, `${ORBIT_GRAY}${MOON_FAR_ALPHA}`]), ...m.near.map((r) => [r, `${ORBIT_GRAY}${MOON_NEAR_ALPHA}`])]
+      .children([...m.far.map((r) => [r, moonFar]), ...m.near.map((r) => [r, moonNear])]
         .filter(([r]) => r.length > 1)
         .map(([r, color]) => window.paint_path(moonPath(r), color).absolute().left(0).top(0).w(m.w).h(m.h))));
     const bodies = this.rows.filter((r) => r.kind === "agent").map((r) => this.body(r.a, tabs)).filter(Boolean);
@@ -783,7 +866,9 @@ export default class FlightDeck extends View {
   }
 
   cockpitFrame(vp, shown, list, farRings, nearRings, starSide, moved) {
-    return div().id("cockpit").relative().w(vp.w).h(vp.h).flex_none().overflow_hidden().bg(C.bg)
+    const p = this.pal;
+    const artDir = p.light ? `${ASSET}/light` : ASSET;
+    return div().id("cockpit").relative().w(vp.w).h(vp.h).flex_none().overflow_hidden().bg(p.spaceBg)
       .when(Boolean(this.press), (el) => el.cursor_grabbing())
       .when(!this.press, (el) => el.cursor_grab())
       .on_mouse_down("left", (e, cx) => {
@@ -813,7 +898,7 @@ export default class FlightDeck extends View {
         this.place(this.clock(), 0);
         cx.notify();
       })
-      .child(image(`${ASSET}/stars.svg`).absolute().left((vp.w - starSide) / 2).top((vp.h - starSide) / 2).w(starSide).h(starSide))
+      .child(image(`${artDir}/stars.svg`).absolute().left((vp.w - starSide) / 2).top((vp.h - starSide) / 2).w(starSide).h(starSide))
       .children(farRings)
       .children(this.cells.flatMap((cell) => this.planet(cell, list)))
       .children(nearRings)
@@ -821,16 +906,17 @@ export default class FlightDeck extends View {
       .child(this.readout(vp, shown, list))
       .child(this.viewControls(vp, moved))
       .when(shown.length === 0, (el) => el.child(v_flex().absolute().left(0).w(vp.w).top(vp.h / 2 - 20).items_center().gap(4)
-        .child(mono(11, C.fg2, 600).child("NO SYSTEMS"))
-        .child(sans(13, C.fg3).child("Open a repo as a space to start one."))))
+        .child(mono(11, p.fg2, 600).child("NO SYSTEMS"))
+        .child(sans(13, p.fg3).child("Open a repo as a space to start one."))))
       .when(shown.length === 1 && list.length === 0, (el) => el.child(v_flex().absolute().left(0).w(vp.w).top(this.cam.cy + this.cam.planetPx * this.planetOf(shown[0].id).size + 18).items_center().gap(4)
-        .child(mono(11, C.fg2, 600).child("NO CREW IN THIS SYSTEM"))
-        .child(sans(13, C.fg3).child("Start an agent in this space to launch it."))));
+        .child(mono(11, p.fg2, 600).child("NO CREW IN THIS SYSTEM"))
+        .child(sans(13, p.fg3).child("Start an agent in this space to launch it."))));
   }
 
   // One system's planet: its atmosphere in the space's color, a reticle on the shown space,
   // and its name under it. Click selects the space; a double-click opens it in System mode.
   planet(cell, list) {
+    const p = this.pal;
     const cam = this.cams.get(cell.space.id);
     if (!cam) return [];
     const s = cell.space;
@@ -844,14 +930,14 @@ export default class FlightDeck extends View {
     const atmo = d + Math.max(6, d * 0.08);
     const out = [
       div().absolute().left(cam.cx - atmo / 2).top(cam.cy - atmo / 2).w(atmo).h(atmo).rounded(atmo / 2)
-        .border(active ? 2 : 1).border_color(`${color}${active ? "cc" : "55"}`).bg(`${color}14`),
+        .border(active ? 2 : 1).border_color(withAlpha(color, active ? (p.light ? "dd" : "cc") : (p.light ? "70" : "55"))).bg(withAlpha(color, p.light ? "18" : "14")),
       image(`${ASSET}/planets/${world.file}.svg`).absolute().left(cam.cx - art / 2).top(cam.cy - art / 2).w(art).h(art),
     ];
     if (fleet && active) {
       // Thin corner brackets around the shown space's planet.
       const r = atmo + 14, arm = Math.max(6, Math.min(14, r * 0.18)), x0 = cam.cx - r / 2, y0 = cam.cy - r / 2;
       const corner = (left, topSide) => {
-        let el = div().absolute().w(arm).h(arm).border_color(C.accent)
+        let el = div().absolute().w(arm).h(arm).border_color(p.accent)
           .left(left ? x0 : x0 + r - arm).top(topSide ? y0 : y0 + r - arm);
         el = topSide ? el.border_t(1.5) : el.border_b(1.5);
         return left ? el.border_l(1.5) : el.border_r(1.5);
@@ -867,13 +953,14 @@ export default class FlightDeck extends View {
         }));
       const worst = ["blocked", "working", "done"].find((st) => list.some((a) => a.space === s.id && a.status === st));
       out.push(h_flex().absolute().left(cell.x).w(cell.w).top(Math.min(cam.cy + atmo / 2 + 8, cell.y + cell.h - 40)).justify_center()
-        .child(h_flex().id(`planet-tag-${s.id}`).h(20).px(6).gap(6).items_center().rounded(3).bg("#000000cc").cursor_pointer()
-          .when(active, (el) => el.border(1).border_color(C.accent))
+        .child(h_flex().id(`planet-tag-${s.id}`).h(20).px(6).gap(6).items_center().rounded(3).bg(p.plateBg).cursor_pointer()
+          .when(active, (el) => el.border(1).border_color(p.accent))
+          .when(!active && Boolean(p.plateBorder), (el) => el.border(1).border_color(p.plateBorder))
           .on_click((_e, cx) => { if (!this.dragged) run("space.select", { id: s.id }); cx.notify(); })
           .child(div().w(7).h(7).bg(color))
-          .child(mono(10.5, active ? C.fg : C.fg2, 600).child(s.name.toUpperCase()))
-          .child(mono(10, C.fg3, 500).child(`${crew}`))
-          .when(Boolean(worst), (el) => el.child(div().w(6).h(6).bg(STATUS[worst].mark)))));
+          .child(mono(10.5, active ? p.fg : p.fg2, 600).child(s.name.toUpperCase()))
+          .child(mono(10, p.fg3, 500).child(`${crew}`))
+          .when(Boolean(worst), (el) => el.child(div().w(6).h(6).bg(statusLook(p, worst).mark)))));
     }
     return out;
   }
@@ -887,11 +974,12 @@ export default class FlightDeck extends View {
   }
 
   viewControls(vp, moved) {
+    const p = this.pal;
     const fleet = this.cells.length > 1;
     return h_flex().absolute().left(EDGE).bottom(EDGE).gap(10).items_center()
-      .when(vp.w >= 480, (el) => el.child(mono(10, C.fg3, 500).child(fleet ? "DRAG TO TURN · SCROLL TO ZOOM · DOUBLE-CLICK A PLANET" : "DRAG TO TURN · SCROLL TO ZOOM")))
-      .when(moved, (el) => el.child(h_flex().id("reset-view").h(22).px(8).items_center().rounded(4).border(1).border_color(C.border).bg(C.bg).cursor_pointer()
-        .hover((st) => st.bg(C.surface2).border_color(C.borderActive))
+      .when(vp.w >= 480, (el) => el.child(mono(10, p.fg3, 500).child(fleet ? "DRAG TO TURN · SCROLL TO ZOOM · DOUBLE-CLICK A PLANET" : "DRAG TO TURN · SCROLL TO ZOOM")))
+      .when(moved, (el) => el.child(h_flex().id("reset-view").h(22).px(8).items_center().rounded(4).border(1).border_color(p.border).bg(p.bg).cursor_pointer()
+        .hover((st) => st.bg(p.surface2).border_color(p.borderActive))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => {
           this.look = { ...DEFAULT_VIEW };
@@ -899,10 +987,11 @@ export default class FlightDeck extends View {
           this.place(this.clock(), 400);
           cx.notify();
         })
-        .child(mono(10, C.fg2, 600).child("RESET VIEW"))));
+        .child(mono(10, p.fg2, 600).child("RESET VIEW"))));
   }
 
   readout(vp, shown, list) {
+    const p = this.pal;
     const tabs = shown.flatMap((s) => s.tabs ?? []);
     const longest = list.reduce((m, a) => {
       const since = a.since ?? tabs.find((t) => t.id === a.tab)?.working_since;
@@ -914,11 +1003,11 @@ export default class FlightDeck extends View {
     const worktrees = new Set(list.map((a) => this.worktree(a)?.path).filter(Boolean)).size;
     const system = shown[0];
     const left = this.cells.length > 1
-      ? [[`SYSTEMS ${shown.length}`, C.fg3], [`WORKTREES ${worktrees}`, C.fg3]]
-      : [[`SYS ${(system?.name ?? "").toUpperCase()}`, C.fg3], [`WT  ${worktrees}`, C.fg3]];
+      ? [[`SYSTEMS ${shown.length}`, p.fg3], [`WORKTREES ${worktrees}`, p.fg3]]
+      : [[`SYS ${(system?.name ?? "").toUpperCase()}`, p.fg3], [`WT  ${worktrees}`, p.fg3]];
     return div().absolute().left(0).top(0).w(vp.w).h(vp.h)
       .child(corner(left, true))
-      .child(corner([[`CREW ${list.length}`, C.fg3], [longest ? `T+${clock(longest)}` : "T+--:--", longest ? C.fg2 : C.fg3]], false));
+      .child(corner([[`CREW ${list.length}`, p.fg3], [longest ? `T+${clock(longest)}` : "T+--:--", longest ? p.fg2 : p.fg3]], false));
   }
 
   label(a, tabs) {
@@ -932,16 +1021,17 @@ export default class FlightDeck extends View {
   }
 
   flightWord(a, c, tabs) {
+    const p = this.pal ?? palette();
     const own = this.spaceColor(c.space); // the planet label's color, so a craft reads as its system's
     if (c.phase === "launch") return ["LAUNCH", own];
-    if (c.phase === "land") return ["DESCENT", C.fg2];
+    if (c.phase === "land") return ["DESCENT", p.fg2];
     if (a.status === "working") {
       const since = a.since ?? tabs.get(a.tab)?.working_since;
       return [since ? `ORBIT T+${clock((this.now ?? this.clock()) - since)}` : "ORBIT", own];
     }
-    if (a.status === "blocked") return ["HOLD · NEEDS YOU", C.warning];
-    if (a.status === "done") return ["LANDED", C.success];
-    return ["DOCKED", C.fg3];
+    if (a.status === "blocked") return ["HOLD · NEEDS YOU", p.warning];
+    if (a.status === "done") return ["LANDED", p.success];
+    return ["DOCKED", p.fg3];
   }
 
   meta(tel) {
@@ -951,6 +1041,7 @@ export default class FlightDeck extends View {
   }
 
   body(a, tabs) {
+    const p = this.pal ?? palette();
     const c = this.craft.get(a.address);
     const f = c && this.frame.get(a.address);
     if (!f || !this.cams.has(c.space)) return null;
@@ -962,6 +1053,7 @@ export default class FlightDeck extends View {
     const box = f.s + 10;
     const tel = this.telemetry.get(a.address);
     const glyph = c.parent ? "sat" : modelLook(tel?.model, a.app ?? a.program?.key).glyph;
+    const artDir = p.light ? `${ASSET}/light` : ASSET;
     const lit = this.hover === a.address || a.focused;
     // Rings hold still: a spin or pulse redraws the whole window about 30 times a second
     // (herdr-app#413), which delays terminal echo while typing. Color alone shows the phase.
@@ -969,11 +1061,11 @@ export default class FlightDeck extends View {
     if (c.phase === "launch" || c.phase === "orbit") {
       ring = svg(`${ASSET}/ring.svg`).absolute().left(0).top(0).size_full().text_color(this.spaceColor(c.space));
     } else if (c.phase === "hold") {
-      ring = svg(`${ASSET}/ring.svg`).absolute().left(0).top(0).size_full().text_color(C.warning);
+      ring = svg(`${ASSET}/ring.svg`).absolute().left(0).top(0).size_full().text_color(p.warning);
     } else if (c.phase === "land") {
-      ring = svg(`${ASSET}/ring.svg`).absolute().left(0).top(0).size_full().text_color(C.border);
+      ring = svg(`${ASSET}/ring.svg`).absolute().left(0).top(0).size_full().text_color(p.border);
     } else {
-      ring = svg(`${ASSET}/ring.svg`).absolute().left(0).top(0).size_full().text_color(a.status === "done" ? C.success : C.border);
+      ring = svg(`${ASSET}/ring.svg`).absolute().left(0).top(0).size_full().text_color(a.status === "done" ? p.success : p.border);
     }
     const [word, wordColor] = this.flightWord(a, c, tabs);
     const cell = this.cells.find((x) => x.space.id === c.space);
@@ -987,12 +1079,13 @@ export default class FlightDeck extends View {
     const small = this.cells.length > 1;
     const max = small ? 18 : 24;
     const focus = (_e, cx) => { if (this.dragged || this.demo) return; run("agent.focus", { terminal: a.host ?? a.address }); cx.notify(); };
-    const tag = v_flex().id(`craft-tag-${a.address}`).absolute().top(box / 2 - (c.parent ? 15 : 22)).gap(1).when(quiet, (el) => el.opacity(0)).px(5).py(2).rounded(2).bg("#000000cc")
+    const tag = v_flex().id(`craft-tag-${a.address}`).absolute().top(box / 2 - (c.parent ? 15 : 22)).gap(1).when(quiet, (el) => el.opacity(0)).px(5).py(2).rounded(2).bg(p.plateBg)
+      .when(Boolean(p.plateBorder), (el) => el.border(1).border_color(p.plateBorder))
       .when(!flip, (el) => el.left(box + 10)).when(flip, (el) => el.right(box + 10).items_end())
-      .child(mono(c.parent || small ? 9.5 : 10.5, lit ? C.fg : c.parent ? C.fg2 : C.fg, 600).child(name.length > max ? `${name.slice(0, max - 1)}…` : name))
+      .child(mono(c.parent || small ? 9.5 : 10.5, lit ? p.fg : c.parent ? p.fg2 : p.fg, 600).child(name.length > max ? `${name.slice(0, max - 1)}…` : name))
       .when(!c.parent || lit, (el) => el.child(mono(9.5, wordColor, 500).child(word)))
       .when(Boolean(wt) && !c.parent && (lit || !small), (el) => el.child(mono(9.5, hue, 500).child(`⎇ ${wt.branch}`)))
-      .when(!c.parent && (lit || !small), (el) => el.child(mono(9.5, C.fg3, 500).child(this.meta(tel))))
+      .when(!c.parent && (lit || !small), (el) => el.child(mono(9.5, p.fg3, 500).child(this.meta(tel))))
       // A shown tag is part of the target; a hidden one (a docked craft's) isn't, so the
       // planet's face doesn't light up tags you can't see.
       .when(!quiet, (el) => el.cursor_pointer()
@@ -1004,14 +1097,14 @@ export default class FlightDeck extends View {
       .cursor_pointer()
       .on_hover((hovered, cx) => this.setHover(a.address, "halo", hovered, cx))
       .on_click(focus);
-    const leaderColor = c.parent ? C.border : `${hue}${lit ? "ff" : ORBIT_NEAR_ALPHA}`;
+    const leaderColor = c.parent ? p.border : withAlpha(hue, lit ? "ff" : p.orbitNear);
     const leader = div().absolute().top(box / 2).h(1).w(8).bg(leaderColor).when(quiet, (el) => el.opacity(0))
       .when(!flip, (el) => el.left(box + 1)).when(flip, (el) => el.right(box + 1));
     return div().id(`craft-${a.address}`).absolute()
       .left(f.x - box / 2).top(f.y - box / 2).w(box).h(box).p(5).opacity(f.opacity)
       .transition("left", dur).transition("top", dur).transition("width", dur).transition("height", dur).transition("opacity", dur)
       .child(halo)
-      .child(image(`${ASSET}/${glyph}.svg`).size_full())
+      .child(image(`${artDir}/${glyph}.svg`).size_full())
       .child(ring)
       .child(leader)
       .child(tag);
@@ -1037,19 +1130,21 @@ export default class FlightDeck extends View {
   }
 
   ctxMeter(ctx) {
+    const p = this.pal;
     const known = ctx != null;
-    const color = known && ctx >= 0.8 ? C.advisory : C.fg2;
+    const color = known && ctx >= 0.8 ? p.advisory : p.fg2;
     return h_flex().w(92).flex_none().gap(6).items_center()
-      .child(div().w(48).h(4).rounded(2).bg(C.surface3).child(div().h(4).rounded(2).w(known ? Math.max(2, 48 * ctx) : 0).bg(color)))
-      .child(mono(10.5, known ? color : C.fg3, 500).child(known ? `${Math.round(ctx * 100)}%` : "--"));
+      .child(div().w(48).h(4).rounded(2).bg(p.surface3).child(div().h(4).rounded(2).w(known ? Math.max(2, 48 * ctx) : 0).bg(color)))
+      .child(mono(10.5, known ? color : p.fg3, 500).child(known ? `${Math.round(ctx * 100)}%` : "--"));
   }
 
   manifest(list, tabs) {
+    const p = this.pal;
     const h = this.consoleH(this.size.height);
     const narrow = this.size.width < 560;
     const collapsed = this.manifest_.collapsed;
-    const toggle = h_flex().id("manifest-toggle").h(22).px(8).items_center().rounded(4).border(1).border_color(C.border).cursor_pointer()
-      .hover((st) => st.bg(C.surface2).border_color(C.borderActive))
+    const toggle = h_flex().id("manifest-toggle").h(22).px(8).items_center().rounded(4).border(1).border_color(p.border).cursor_pointer()
+      .hover((st) => st.bg(p.surface2).border_color(p.borderActive))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         this.manifest_ = collapsed ? { collapsed: false, height: null } : { ...this.manifest_, collapsed: true };
@@ -1057,62 +1152,65 @@ export default class FlightDeck extends View {
         this.place(this.clock(), 0);
         cx.notify();
       })
-      .child(mono(10, C.fg2, 600).child(collapsed ? "EXPAND" : "COLLAPSE"));
+      .child(mono(10, p.fg2, 600).child(collapsed ? "EXPAND" : "COLLAPSE"));
     const grip = div().absolute().left(0).top(4).w_full().flex().justify_center()
-      .child(div().w(36).h(3).rounded(2).bg(this.resizing ? C.fg2 : C.border));
+      .child(div().w(36).h(3).rounded(2).bg(this.resizing ? p.fg2 : p.border));
     const header = h_flex().id("manifest-head").relative().h(MANIFEST_HEAD).flex_none().px(16).gap(12).items_center().justify_between()
-      .when(!collapsed, (el) => el.border_b(1).border_color(C.hairline))
+      .when(!collapsed, (el) => el.border_b(1).border_color(p.hairline))
       .cursor_row_resize()
-      .hover((st) => st.bg(C.surface2))
+      .hover((st) => st.bg(p.surface2))
       .on_mouse_down("left", (e, cx) => {
         const z = Number(settings()?.zoom) || 1;
         this.resizing = { y0: e.position.y / z, h0: this.consoleH(this.size.height) };
         cx.notify();
       })
       .child(grip)
-      .child(mono(11, C.fg2, 600).child("CREW MANIFEST"))
+      .child(mono(11, p.fg2, 600).child("CREW MANIFEST"))
       .child(h_flex().gap(12).items_center()
-        .child(mono(10.5, C.fg3, 500).child(list.length === 1 ? "1 CRAFT" : `${list.length} CRAFT`))
+        .child(mono(10.5, p.fg3, 500).child(list.length === 1 ? "1 CRAFT" : `${list.length} CRAFT`))
         .child(toggle));
     const badge = (status) => {
-      const st = STATUS[status] ?? STATUS.idle;
+      const st = statusLook(p, status);
       return h_flex().h(24).pl(4).pr(8).gap(4).items_center().rounded(4).bg(st.bg).flex_none()
         .child(div().w(16).h(16).flex().items_center().justify_center().child(div().w(6).h(6).bg(st.mark)))
         .child(sans(12, st.text, 600).child(st.badge));
     };
-    const spaceHead = (r) => h_flex().id(`mh-${r.s.id}`).h(HEAD_H).flex_none().px(16).gap(8).items_center().bg(C.bg).cursor_pointer()
-      .hover((st) => st.bg(C.surface2))
+    const spaceHead = (r) => h_flex().id(`mh-${r.s.id}`).h(HEAD_H).flex_none().px(16).gap(8).items_center().bg(p.bg).cursor_pointer()
+      .hover((st) => st.bg(p.surface2))
       .on_click((_e, cx) => { if (!this.demo) run("space.select", { id: r.s.id }); cx.notify(); })
       .child(div().w(7).h(7).bg(this.spaceColor(r.s.id)))
-      .child(mono(10.5, r.s.id === this.src.focused()?.space ? C.fg : C.fg2, 600).child(r.s.name.toUpperCase()))
-      .child(mono(10, C.fg3, 500).child(`${r.count} CRAFT`));
-    const wtHead = (r) => h_flex().h(HEAD_H).flex_none().pl(28).pr(16).gap(7).items_center()
-      .child(div().w(7).h(7).rounded(4).bg(r.wt.color ?? C.fg3))
-      .child(mono(10.5, r.wt.color ?? C.fg2, 500).truncate().child(r.wt.branch ?? base(r.wt.path)))
-      .when(r.wt.main, (el) => el.child(mono(9.5, C.fg3, 500).child("MAIN")));
+      .child(mono(10.5, r.s.id === this.src.focused()?.space ? p.fg : p.fg2, 600).child(r.s.name.toUpperCase()))
+      .child(mono(10, p.fg3, 500).child(`${r.count} CRAFT`));
+    const wtHead = (r) => {
+      const wtColor = r.wt.color ? (p.light ? legibleOnLight(r.wt.color) : r.wt.color) : null;
+      return h_flex().h(HEAD_H).flex_none().pl(28).pr(16).gap(7).items_center()
+        .child(div().w(7).h(7).rounded(4).bg(wtColor ?? p.fg3))
+        .child(mono(10.5, wtColor ?? p.fg2, 500).truncate().child(r.wt.branch ?? base(r.wt.path)))
+        .when(r.wt.main, (el) => el.child(mono(9.5, p.fg3, 500).child("MAIN")));
+    };
     const row = (r) => {
       const a = r.a;
       const lit = this.hover === a.address;
       const since = a.since ?? tabs.get(a.tab)?.working_since;
       return h_flex().id(`row-${a.address}`).h(ROW_H).flex_none().px(16).gap(12).items_center().cursor_pointer()
-        .when(lit || a.focused, (el) => el.bg(C.surface3))
-        .hover((st) => st.bg(C.surface3))
+        .when(lit || a.focused, (el) => el.bg(p.surface3))
+        .hover((st) => st.bg(p.surface3))
         .on_hover((hovered, cx) => this.setHover(a.address, "row", hovered, cx))
         .on_click((_e, cx) => { if (this.demo) return; run("agent.focus", { terminal: a.host ?? a.address }); cx.notify(); })
-        .child(mono(10.5, C.fg3, 500).w(r.sub ? 40 : 24).flex_none().child(r.sub ? `  └ ${String(r.n).padStart(2, "0")}` : String(r.n).padStart(2, "0")))
+        .child(mono(10.5, p.fg3, 500).w(r.sub ? 40 : 24).flex_none().child(r.sub ? `  └ ${String(r.n).padStart(2, "0")}` : String(r.n).padStart(2, "0")))
         .child(div().w(104).flex_none().child(badge(a.status)))
-        .child(sans(13, C.fg, 500).flex_1().min_w(0).truncate().child(this.label(a, tabs)))
-        .when(!narrow, (el) => el.child(mono(10.5, C.fg3, 500).flex_none()
+        .child(sans(13, p.fg, 500).flex_1().min_w(0).truncate().child(this.label(a, tabs)))
+        .when(!narrow, (el) => el.child(mono(10.5, p.fg3, 500).flex_none()
           .child((this.telemetry.get(a.address)?.model ?? a.program?.name ?? a.app ?? "AGENT").toUpperCase())))
         .child(this.ctxMeter(this.telemetry.get(a.address)?.ctx))
-        .child(mono(11, a.status === "working" ? C.fg2 : C.fg3, 500).w(64).flex_none().text_right()
+        .child(mono(11, a.status === "working" ? p.fg2 : p.fg3, 500).w(64).flex_none().text_right()
           .child(a.status === "working" && since ? `T+${clock((this.now ?? this.clock()) - since)}` : "--:--"));
     };
     const draw = (r) => (r.kind === "space" ? spaceHead(r) : r.kind === "worktree" ? wtHead(r) : row(r));
-    return v_flex().h(h).flex_none().bg(C.surface).border_t(1).border_color(C.hairline).overflow_hidden()
+    return v_flex().h(h).flex_none().bg(p.surface).border_t(1).border_color(p.hairline).overflow_hidden()
       .child(header)
       .when(!collapsed, (el) => el.child(v_flex().id("manifest-rows").flex_1().min_h(0).overflow_y_scrollbar()
         .children(this.rows.map(draw))
-        .when(list.length === 0, (el) => el.child(div().px(16).py(12).child(sans(13, C.fg3).child("No agents in view."))))));
+        .when(list.length === 0, (el) => el.child(div().px(16).py(12).child(sans(13, p.fg3).child("No agents in view."))))));
   }
 }

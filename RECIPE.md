@@ -35,7 +35,7 @@ Left to right:
     - **Footer**: a 1px top border, and on the right `Updated …` (`Refreshing…` while fetching) in `dim` 10.5 with a 22px `rotate-cw` icon button beside it (tooltip `Refresh`; a spinner while fetching).
     While a heal runs the chip reads `Healing` with the spinner. A pod made in the last 3 minutes that isn't failing yet counts as starting, not unhealthy, and when nothing else is wrong the state is `Starting`.
 
-The window keeps the person's own theme and fonts; Flight Deck draws on its own dark colours with a cyan accent (`#2ee6ff`).
+The window keeps the person's own theme and fonts; Flight Deck draws on its own dark colours with a cyan accent (`#2ee6ff`) on dark themes, and follows the active `theme()` with a muted gray cockpit canvas and light-adapted starfield/craft art on light themes.
 
 ## Layout options
 
