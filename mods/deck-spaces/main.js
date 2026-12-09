@@ -2,7 +2,8 @@
 // had terminals open in that space; under each worktree, its agents. Worktrees are found
 // from the panes' live folders, so a split or a `cd` lands in the right branch. A
 // worktree stays (shared "deck.kept") after its terminals close, until git stops
-// listing it or it is hidden from its menu.
+// listing it or it is hidden from its menu. A worktree with an open PR joins the tree
+// on its own, once, without a terminal.
 // It also gives every worktree a color and publishes the tree (shared "deck.tree")
 // for the tab bar and the Flight Deck.
 
@@ -18,6 +19,7 @@ const SPACE_PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const REFRESH_MS = 20000;
 const PR_REFRESH_MS = 60000;
+const UNSHOWN_PR_REFRESH_MS = 5 * 60000; // how often a worktree outside the tree is asked for its PR
 // Caffeinate: one detached `caffeinate -dims` whose pid lives in a file under the app
 // folder, so it outlives mod reloads and the window. Checked every CAFFEINE_MS.
 const CAFFEINE_MS = 5000;
@@ -186,6 +188,16 @@ export function staleMerged(open, touched, now = Date.now()) {
   });
 }
 
+// Linked worktrees to add to a space's tree without a terminal: git lists them, their
+// branch's PR is open, and they were never in the tree (`seen`), so hiding one sticks.
+export function openPrWorktrees(listed, kept, seen, prs) {
+  return (listed ?? []).filter((w) => {
+    if (w.main || !w.branch || seen.has(w.path) || kept.some((k) => k.path === w.path)) return false;
+    const known = prs[w.path];
+    return known?.branch === w.branch && known.pr?.state === "OPEN";
+  });
+}
+
 // The app's layout document (herdr-core's "herdr-app" doc): every tab's pane tree,
 // with each mod pane's props, which panes() doesn't give.
 const HC_HELLO = '{"jsonrpc":"2.0","id":1,"method":"hello","params":{"generation":1}}';
@@ -338,6 +350,8 @@ export default class Spaces extends View {
     // Agent address -> sub-agents folded (true) or shown (false), as the person last chose.
     try { this.helpers = JSON.parse(localStorage.getItem("helpers.folded") ?? "{}") ?? {}; } catch { this.helpers = {}; }
     this.touched = JSON.parse(localStorage.getItem("tree.touched") ?? "{}"); // worktree path -> last time it had a terminal open
+    // Worktree paths that have been in the tree. Only one not here is added for its open PR.
+    try { this.seen = new Set(JSON.parse(localStorage.getItem("tree.seen") ?? "[]")); } catch { this.seen = new Set(); }
     this.sweptAt = 0;
     this.sweeping = false;
     this.drag = null; // the row being dragged: { kind, id, group, index }
@@ -610,6 +624,16 @@ export default class Spaces extends View {
       const known = this.prs[g.path];
       return !known || known.branch !== g.branch || active && now - known.at > PR_REFRESH_MS;
     });
+    // Listed worktrees never in the tree are asked too, less often, so one whose PR is
+    // open can join it (see keep).
+    const shown = new Set(this.open.map(({ g }) => g.path));
+    for (const s of spaces()) {
+      for (const w of this.wt[s.id]?.list ?? []) {
+        if (w.main || !w.branch || ["main", "master"].includes(w.branch) || shown.has(w.path) || this.seen.has(w.path)) continue;
+        const known = this.prs[w.path];
+        if (!known || known.branch !== w.branch || active && now - known.at > UNSHOWN_PR_REFRESH_MS) due.push({ s, g: { path: w.path, branch: w.branch, git: true } });
+      }
+    }
     if (!due.length) return;
     this.prBusy = true;
     cx.spawn(async (cx) => {
@@ -671,9 +695,11 @@ export default class Spaces extends View {
   }
 
   // Remembers every git worktree with terminals open, so it stays when they close.
-  // Forgets those git no longer lists and those of closed spaces.
+  // Forgets those git no longer lists and those of closed spaces. Also adds, once each,
+  // the listed worktrees whose PR is open, after the kept ones.
   keep(trees, old) {
     const next = {};
+    const before = this.seen.size;
     for (const { s, groups } of trees) {
       const listed = this.wt[s.id]?.list;
       const list = (old[s.id] ?? []).filter((k) => !listed || listed.some((w) => w.path === k.path));
@@ -682,8 +708,16 @@ export default class Spaces extends View {
         if (at >= 0) list[at] = { path: g.path, branch: g.branch, main: g.main };
         else if (g.git && g.panes.length) list.push({ path: g.path, branch: g.branch, main: g.main });
       }
+      for (const w of openPrWorktrees(listed, list, this.seen, this.prs)) list.push({ path: w.path, branch: w.branch, main: false });
+      for (const k of list) this.seen.add(k.path);
       if (list.length) next[s.id] = list;
     }
+    let pruned = false;
+    if (spaces().every((s) => this.wt[s.id]?.list)) {
+      const all = new Set(Object.values(this.wt).flatMap((w) => (w.list ?? []).map((x) => x.path)));
+      for (const p of [...this.seen]) if (!all.has(p)) { this.seen.delete(p); pruned = true; }
+    }
+    if (pruned || this.seen.size !== before) localStorage.setItem("tree.seen", JSON.stringify([...this.seen]));
     if (!trees.length) return;
     if (JSON.stringify(next) !== JSON.stringify(old)) setShared("deck.kept", next);
   }
