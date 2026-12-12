@@ -18,7 +18,10 @@ const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b
 const SPACE_PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const REFRESH_MS = 20000;
-const PR_REFRESH_MS = 60000;
+const PR_REFRESH_MS = 30000;
+const PR_RUNNING_MS = 10000;
+const PR_FINISHED_MS = 5 * 60000;
+const PR_CONCURRENCY = 3;
 const UNSHOWN_PR_REFRESH_MS = 5 * 60000; // how often a worktree outside the tree is asked for its PR
 // Caffeinate: one detached `caffeinate -dims` whose pid lives in a file under the app
 // folder, so it outlives mod reloads and the window. Checked every CAFFEINE_MS.
@@ -108,6 +111,17 @@ const CHECK_FAIL = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRE
 const CHECK_STUCK_MS = 90 * 60000; // pending this long (codecov, say) never finishes
 const GH = ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"];
 
+function pendingCheck(c, now) {
+  const waiting = c.__typename === "StatusContext" ? c.state === "PENDING" || c.state === "EXPECTED" : c.status && c.status !== "COMPLETED";
+  const started = Date.parse(c.startedAt ?? "");
+  return waiting && !(started && now - started > CHECK_STUCK_MS);
+}
+
+function prInterval(pr, now) {
+  if (pr?.state === "MERGED" || pr?.state === "CLOSED") return PR_FINISHED_MS;
+  return pr?.statusCheckRollup?.some((c) => pendingCheck(c, now)) ? PR_RUNNING_MS : PR_REFRESH_MS;
+}
+
 // A PR from `gh pr view --json` as one state and a tooltip. Draft wins: CI only
 // matters once a PR is open for review.
 export function prState(pr, now = Date.now()) {
@@ -116,11 +130,7 @@ export function prState(pr, now = Date.now()) {
   if (pr.state === "CLOSED") return { state: "closed", tip: `#${pr.number} closed` };
   const checks = pr.statusCheckRollup ?? [];
   const failed = checks.filter((c) => CHECK_FAIL.has(c.conclusion || c.state));
-  const pending = checks.filter((c) => {
-    const waiting = c.__typename === "StatusContext" ? c.state === "PENDING" || c.state === "EXPECTED" : c.status && c.status !== "COMPLETED";
-    const started = Date.parse(c.startedAt ?? "");
-    return waiting && !(started && now - started > CHECK_STUCK_MS);
-  });
+  const pending = checks.filter((c) => pendingCheck(c, now));
   if (pr.isDraft) return { state: "draft", tip: `#${pr.number} draft` };
   const state = failed.length ? "failing"
     : pr.mergeable === "CONFLICTING" ? "conflict"
@@ -337,7 +347,9 @@ export default class Spaces extends View {
     this.wt = {}; // space id -> { key, list, at }
     this.busy = false;
     this.prs = {}; // worktree path -> { branch, at, pr }
-    this.prBusy = false;
+    this.prBusy = new Set();
+    this.prDirty = new Set();
+    this.remoteTips = new Map();
     this.tickets = {}; // worktree path -> { number, ticket: { id, url } | null }
     this.teams = JSON.parse(localStorage.getItem("linear.teams") ?? "{}"); // "ENG" -> Linear workspace
     this.open = []; // [{ s, g }] worktrees shown, set on render
@@ -613,16 +625,47 @@ export default class Spaces extends View {
     return null;
   }
 
-  // Reads each shown branch worktree's PR when its branch changes, or every
-  // PR_REFRESH_MS while the window is in front. No PR is remembered as null.
+  // Push and fetch update local tracking refs. Read only shown branches, once per
+  // space, without contacting the remote or installing hooks in the user's repo.
+  checkRemoteTips(cx, shown, now) {
+    const groups = new Map();
+    for (const { s, g } of shown) {
+      if (!groups.has(s.id)) groups.set(s.id, { s, rows: [] });
+      groups.get(s.id).rows.push(g);
+    }
+    for (const { s, rows } of groups.values()) {
+      const prev = this.remoteTips.get(s.id);
+      if (prev && now - prev.at < 5000) continue;
+      const scan = { at: now, tips: prev?.tips };
+      this.remoteTips.set(s.id, scan);
+      cx.spawn(async () => {
+        try {
+          const refs = rows.map((g) => `refs/remotes/origin/${g.branch}`);
+          const r = await exec("git", ["for-each-ref", "--format=%(refname) %(objectname)", ...refs], { cwd: rows[0].path, on: s.machine, timeout: 4000 });
+          if (r.code !== 0 || this.remoteTips.get(s.id) !== scan) return;
+          const found = new Map(r.stdout.trim().split("\n").map((line) => line.split(" ")));
+          scan.tips = new Map();
+          rows.forEach((g, i) => {
+            const ref = refs[i];
+            const tip = found.get(ref);
+            if (prev?.tips?.has(ref) && prev.tips.get(ref) !== tip) this.prDirty.add(g.path);
+            scan.tips.set(ref, tip);
+          });
+        } catch {} // Timed PR refreshes still work without tracking refs.
+      });
+    }
+  }
+
   refreshPrs(cx) {
-    if (this.prBusy) return;
     const now = Date.now();
-    const active = window()?.active;
-    const due = this.open.filter(({ g }) => {
-      if (!g.git || ["detached", "main", "master"].includes(g.branch)) return false;
+    const active = Boolean(window()?.active);
+    const rows = this.open.filter(({ g }) => g.git && !["detached", "main", "master"].includes(g.branch));
+    if (active && !this.prActive) for (const { g } of rows) this.prDirty.add(g.path);
+    this.prActive = active;
+    if (active) this.checkRemoteTips(cx, rows, now);
+    const due = rows.filter(({ g }) => {
       const known = this.prs[g.path];
-      return !known || known.branch !== g.branch || active && now - known.at > PR_REFRESH_MS;
+      return !known || known.branch !== g.branch || active && (this.prDirty.has(g.path) || now - known.at >= prInterval(known.pr, now));
     });
     // Listed worktrees never in the tree are asked too, less often, so one whose PR is
     // open can join it (see keep).
@@ -634,21 +677,33 @@ export default class Spaces extends View {
         if (!known || known.branch !== w.branch || active && now - known.at > UNSHOWN_PR_REFRESH_MS) due.push({ s, g: { path: w.path, branch: w.branch, git: true } });
       }
     }
-    if (!due.length) return;
-    this.prBusy = true;
-    cx.spawn(async (cx) => {
-      for (const { s, g } of due) {
-        let pr = null;
+    for (const { s, g } of due) {
+      if (this.prBusy.size >= PR_CONCURRENCY) break;
+      if (this.prBusy.has(g.path)) continue;
+      this.prBusy.add(g.path);
+      this.prDirty.delete(g.path);
+      cx.spawn(async (cx) => {
         try {
-          const r = await this.gh(["pr", "view", g.branch, "--json", PR_FIELDS], g.path, s.machine);
-          if (r?.code === 0) pr = JSON.parse(r.stdout);
-        } catch {}
-        this.prs[g.path] = { branch: g.branch, at: Date.now(), pr };
-        if (pr && this.tickets[g.path]?.number !== pr.number) await this.readTicket(s, g, pr);
-      }
-      this.prBusy = false;
-      cx.notify();
-    });
+          const known = this.prs[g.path];
+          let pr = known?.branch === g.branch ? known.pr : null;
+          try {
+            const r = await this.gh(["pr", "view", g.branch, "--json", PR_FIELDS], g.path, s.machine);
+            if (r?.code === 0) {
+              const result = JSON.parse(r.stdout);
+              if (result?.number && result.state) pr = result;
+            } else if (/^no pull requests? found for branch\b/im.test(r?.stderr ?? "")) pr = null;
+          } catch {} // Keep the last same-branch badge on network or parse errors.
+          this.prs[g.path] = { branch: g.branch, at: Date.now(), pr };
+          cx.notify();
+          if (pr && this.tickets[g.path]?.number !== pr.number) {
+            await this.readTicket(s, g, pr);
+            cx.notify();
+          }
+        } finally {
+          this.prBusy.delete(g.path);
+        }
+      });
+    }
   }
 
   prBadge(s, g, t) {
